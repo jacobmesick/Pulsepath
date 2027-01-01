@@ -45,6 +45,7 @@ struct App {
   Contour pen;  // the path being drawn
   std::set<std::pair<int, int>> anchors;  // selected (contour, anchor)
   bool outputOnly = false;
+  int insideGroup = 0;  // a closed group acts as one shape on the canvas; double-clicking sets this to reach in
 
   Layout wantLayout = Layout::Count;  // set to rearrange the panels on the next frame
 
@@ -84,6 +85,8 @@ struct App {
 
   void deleteSelection();
   void duplicateSelection();
+  void groupSelection();
+  void ungroupSelection();
   void convertToPath();
   void finishPen(bool closed);
   void cancelPen() { pen = {}; }
@@ -99,18 +102,27 @@ void saveWindowPng(const char* path, int w, int h);  // for automated screenshot
 
 // theme
 namespace ui {
+constexpr float kFontSize = 15;  // FontSizeBase follows PushFont, so menus and tips inside zoomed nodes ask for this
 extern ImFont* font;
 void applyTheme(float scale);
 float px(float v);  // size in points -> pixels on this display
 ImU32 typeColor(Type t, float alpha = 1);
-constexpr ImU32 kAccent = IM_COL32(77, 163, 255, 255);   // selection
-constexpr ImU32 kLearn = IM_COL32(244, 158, 46, 255);    // MIDI and panel marks
-constexpr ImU32 kText = IM_COL32(226, 228, 232, 255), kDim = IM_COL32(150, 154, 163, 255);
+// Kintsugi: dark grey pottery, mended with gold. Gold is for what is selected, live or being
+// used. Red lacquer, the other half of the craft, marks MIDI, so the two are never confused.
+constexpr ImU32 kGold = IM_COL32(219, 174, 86, 255), kAccent = kGold;
+constexpr ImU32 kGoldBright = IM_COL32(247, 214, 138, 255), kGoldDim = IM_COL32(122, 98, 52, 255);
+constexpr ImU32 kLearn = IM_COL32(228, 92, 64, 255);
+constexpr ImU32 gold(int alpha) { return (kGold & ~IM_COL32_A_MASK) | ((ImU32)alpha << IM_COL32_A_SHIFT); }
+constexpr ImU32 kText = IM_COL32(226, 225, 222, 255), kDim = IM_COL32(146, 145, 142, 255);
 ImU32 color(Color c);
 // Draws the right editor for a setting. Returns true when it changed.
 bool valueWidget(const char* id, const Pin& p, Value& v, float width, float lo, float hi, bool slider);
 void tooltip(const char* text);
 bool smallButton(const char* label, const char* tip, bool on = false);
+constexpr int kTints = 7;
+ImU32 groupTint(int i);
+// Swatches to pick a group's color from. Returns true when it changed.
+bool tintPicker(int& tint);
 }  // namespace ui
 
 void drawToolbar(App& a);

@@ -140,6 +140,12 @@ static void graphRules() {
   CHECK(g.connect(a->id, 0, b->id, 0));
   CHECK(g.connect(b->id, 0, c->id, 0));
   CHECK(!g.connect(c->id, 0, b->id, 2));  // loop
+  {  // a wire dropped on a used input takes its place
+    Graph h;
+    int p = h.add("number")->id, q = h.add("number")->id, t = h.add("math")->id;
+    CHECK(h.connect(p, 0, t, 0) && h.connect(q, 0, t, 0));
+    CHECK(h.links.size() == 1 && h.linkInto(t, 0)->from == q);
+  }
   CHECK(!g.connect(r->id, 0, b->id, 2));  // a shape is not a number
   CHECK(!g.connect(a->id, 0, a->id, 0));
   a->in[0].n = 6, b->in[2].n = 7, c->in[1].n = 0, c->in[2].n = 0.5f;
@@ -294,6 +300,53 @@ static void replay() {
   CHECK((h264Header(au) == std::vector<uint8_t>{0, 0, 0, 1, 0x67, 1, 2, 3, 0, 0, 0, 1, 0x68, 4, 5}));
   CHECK(h264Header({0, 0, 1, 0x65, 1}).empty() && h264Header({}).empty());
 }
+static void grouping() {
+  Graph g = starterScene();
+  FrameContext f;
+  f.audio.bass = 1;
+  std::vector<int> id;
+  for (auto& n : g.nodes) id.push_back(n->id);
+  Group* a = g.groupNodes({id[0], id[1], id[2]});
+  const int A = a->id;
+  a->name = "First", a->open = true;
+  a->shown = {{id[1], 0}};
+  CHECK(g.members(A).size() == 3 && g.groupOf({id[0], id[1], id[2]}) == A && !g.groupOf({id[0], id[1]}));
+  const int B = g.groupNodes({id[0], id[1]})->id;  // inside
+  CHECK(g.findGroup(B)->parent == A && g.members(A).size() == 3 && g.find(id[2])->group == A);
+  const int C = g.groupNodes({id[0], id[1], id[2], id[3]})->id;  // around
+  CHECK(g.findGroup(A)->parent == C && !g.findGroup(C)->parent && g.isInside(B, C) && !g.isInside(C, B) && g.find(id[3])->group == C);
+  const int D = g.groupNodes({id[0], id[1], id[2]})->id;  // around a whole group again
+  CHECK(g.findGroup(A)->parent == D && g.findGroup(D)->parent == C);
+  g.ungroup(D);
+  CHECK(g.findGroup(A)->parent == C && g.groups.size() == 3);
+  Graph plain = starterScene(), grouped;
+  CHECK(grouped.fromJson(g.toJson()));
+  plain.evaluate(f), grouped.evaluate(f);
+  CHECK(exportSvg(plain) == exportSvg(grouped));  // grouping never changes the picture
+
+  Graph h;
+  CHECK(h.fromJson(g.toJson()) && h.toJson() == g.toJson() && h.groups.size() == 3 && h.findGroup(A)->name == "First" && h.findGroup(A)->open);
+  CHECK(h.findGroup(A)->shown.size() == 1 && h.add("star")->id > C);
+
+  // Copies of a whole group form a group of their own.
+  std::map<int, int> copies;
+  for (int i : {0, 1, 2}) copies[id[i]] = h.add(h.find(id[i])->def->type)->id;
+  h.copyGroups(copies);
+  CHECK(h.groups.size() == 5 && h.find(copies[id[0]])->group != h.find(id[0])->group && h.members(A).size() == 3);
+  const int outer = h.findGroup(h.find(copies[id[0]])->group)->parent;
+  CHECK(h.members(outer).size() == 3 && h.findGroup(outer)->shown[0].first == copies[id[1]] && h.findGroup(outer)->parent == C);
+
+  // Taking nodes from a group, and groups that run empty.
+  g.groupNodes({id[0], id[1], id[5]});
+  CHECK(g.members(A).size() == 1);
+  g.remove(id[2]);
+  CHECK(!g.findGroup(A));
+  CHECK(!g.groupNodes({}) && !g.groupNodes({99999}));
+  // A file with groups that hold each other still loads.
+  CHECK(h.fromJson(R"({"app":"Pulsepath","canvas":[100,100],"nodes":[{"id":1,"type":"star","pos":[0,0],"values":{},"group":7},{"id":2,"type":"star","pos":[0,0],"values":{},"group":99}],"wires":[],"groups":[{"id":7,"parent":8},{"id":8,"parent":7},{"id":9,"parent":55}]})"));
+  CHECK(h.nodes[1]->group == 0 && !h.groups.empty());
+  h.members(7), h.groupOf({1});
+}
 static void palettes() {
   Palette p{{1, 0, 0, 1}, {0, 1, 0, 1}, {0, 0, 1, 1}};
   NEAR(samplePalette(p, 0, 0, true).r, 1, 0);
@@ -375,7 +428,7 @@ static void svg() {
 }
 
 int main() {
-  geometry(), direction(), trimming(), warping(), booleans(), audio(), beatDetection(), graphRules(), everyNodeSurvives(), saveAndLoad(), midiLearn(), decimals(), replay(), palettes(), triggers(), svg();
+  geometry(), direction(), trimming(), warping(), booleans(), audio(), beatDetection(), graphRules(), everyNodeSurvives(), saveAndLoad(), midiLearn(), decimals(), replay(), grouping(), palettes(), triggers(), svg();
   printf("%d node types. %d checks, %d failed\n", (int)nodeLibrary().size(), checks, failures);
   return failures != 0;
 }

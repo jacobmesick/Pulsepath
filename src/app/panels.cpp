@@ -32,8 +32,8 @@ static void controlRow(App& a, int i) {
   int pushed = 0;
   if (learning) {
     float pulse = 0.55f + 0.45f * std::sin((float)ImGui::GetTime() * 7);
-    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.96f, 0.62f, 0.18f, 0.35f + 0.5f * pulse));
-    ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(20, 20, 20, 255)), pushed = 2;
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.894f, 0.36f, 0.25f, 0.35f + 0.5f * pulse));
+    ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32_WHITE), pushed = 2;
   } else if (c.midiNumber >= 0) ImGui::PushStyleColor(ImGuiCol_Text, ui::kLearn), pushed = 1;
   if (ImGui::Button(midi, {mw, 0})) g.learning = learning ? -1 : i;
   ImGui::PopStyleColor(pushed);
@@ -85,11 +85,39 @@ static void controlRow(App& a, int i) {
   if (removed) g.unexpose(c.node, c.pin), a.touch();
 }
 
+static bool groupInspector(App& a) {
+  Graph& g = a.graph;
+  Group* k = g.findGroup(g.groupOf(a.selection));
+  if (!k || (a.selection.size() == 1 && k->open)) return false;  // one node in an open frame: show the node
+  char name[64];
+  snprintf(name, sizeof name, "%s", k->name.c_str());
+  ImGui::SetNextItemWidth(-1);
+  if (ImGui::InputTextWithHint("##group", "Group name", name, sizeof name)) k->name = name, a.touch();
+  ImGui::TextDisabled("Group of %d node%s", (int)a.selection.size(), a.selection.size() == 1 ? "" : "s");
+  if (ui::tintPicker(k->tint)) a.touch();
+  ImGui::Dummy({0, px(2)});
+  if (ImGui::Button(k->open ? "Close" : "Open")) k->open = !k->open, a.touch();
+  ui::tooltip(k->open ? "Show it as one box" : "Show the nodes inside, in a frame");
+  ImGui::SameLine();
+  if (ImGui::Button("Ungroup")) return a.ungroupSelection(), true;
+  if (!k->open) {
+    ImGui::PushStyleColor(ImGuiCol_Text, ui::kDim);
+    ImGui::TextWrapped("To put a setting on the closed box, open the group, right-click the setting and choose Show on group.");
+    ImGui::PopStyleColor();
+  }
+  return true;
+}
+
 static void inspector(App& a) {
   Graph& g = a.graph;
+  if (groupInspector(a)) return;
   Node* n = g.find(a.primary());
   if (!n) {
-    ImGui::TextDisabled(a.selection.empty() ? "Select an object or node to see its settings." : "Several nodes are selected.");
+    if (a.selection.empty()) ImGui::TextDisabled("Select an object or node to see its settings.");
+    else {
+      ImGui::TextDisabled("%d nodes are selected.", (int)a.selection.size());
+      if (ui::smallButton("Group them", "Ctrl+G")) a.groupSelection();
+    }
     if (a.selection.empty()) {
       ImGui::Dummy({0, px(4)});
       float s[2] = {g.width, g.height};
@@ -182,10 +210,10 @@ static void audioMeter(App& a) {
   auto* dl = ImGui::GetWindowDrawList();
   for (int i = 0; i < 32; i++) {
     float v = std::max(f.spectrum[i * 2], f.spectrum[i * 2 + 1]), x = p.x + w * i / 32;
-    dl->AddRectFilled({x, y1 - std::max(px(1), (y1 - top) * v)}, {x + w / 32 - 1, y1}, IM_COL32(214, 184, 110, 230));
+    dl->AddRectFilled({x, y1 - std::max(px(1), (y1 - top) * v)}, {x + w / 32 - 1, y1}, ui::gold(230));
   }
   float r = px(3.5f);
-  dl->AddCircleFilled({p.x + w + px(10), p.y + h / 2}, r, ImGui::GetColorU32(ImVec4(0.96f, 0.62f, 0.18f, 0.15f + 0.85f * f.beatPulse)));
+  dl->AddCircleFilled({p.x + w + px(10), p.y + h / 2}, r, ImGui::GetColorU32(ImVec4(0.97f, 0.84f, 0.54f, 0.15f + 0.85f * f.beatPulse)));
   ImGui::Dummy({w + px(18), h});
   ui::tooltip(a.capture.error().empty() ? a.capture.current().name.c_str() : a.capture.error().c_str());
 }
@@ -238,6 +266,10 @@ void drawMenuBar(App& a) {
     ImGui::Separator();
     if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, !a.selection.empty())) a.duplicateSelection();
     if (ImGui::MenuItem("Delete", "Del", false, !a.selection.empty())) a.deleteSelection();
+    ImGui::Separator();
+    if (ImGui::MenuItem("Group", "Ctrl+G", false, !a.selection.empty())) a.groupSelection();
+    if (ImGui::MenuItem("Ungroup", "Ctrl+Shift+G", false, a.graph.groupOf(a.selection) != 0)) a.ungroupSelection();
+    ImGui::Separator();
     if (ImGui::MenuItem("Convert to path", "Ctrl+Shift+C", false, a.primary())) a.convertToPath();
     ImGui::EndMenu();
   }
@@ -315,7 +347,7 @@ void drawMenuBar(App& a) {
   float right = px(96 + 18 + 74 + 44 + 62 + 40 + (test ? 74 : 0));
   ImGui::SameLine(ImGui::GetWindowWidth() - right);
   if (test) {  // never let the built-in beat pass for real music
-    ImGui::TextColored({0.96f, 0.62f, 0.18f, 1}, "Test beat");
+    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(ui::kLearn), "Test beat");
     ui::tooltip("Moving to a built-in beat, not to your music. Choose a source in the Audio menu.");
   }
   audioMeter(a);
@@ -344,6 +376,7 @@ void handleShortcuts(App& a) {
     if (ImGui::IsKeyPressed(ImGuiKey_Z)) shift ? a.doRedo() : a.doUndo();
     if (ImGui::IsKeyPressed(ImGuiKey_Y)) a.doRedo();
     if (key(ImGuiKey_D)) a.duplicateSelection();
+    if (key(ImGuiKey_G)) shift ? a.ungroupSelection() : a.groupSelection();
     if (key(ImGuiKey_N)) request(a, Pending::New);
     if (key(ImGuiKey_O)) request(a, Pending::Open);
     if (key(ImGuiKey_S)) shift ? saveAs(a) : saveNow(a);

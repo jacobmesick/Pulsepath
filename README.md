@@ -6,10 +6,11 @@ A vector drawing program for Windows that moves to music. You draw shapes on a c
 
 - **Draw**: Pen (P), Rectangle (R), Ellipse (E), Polygon (G), Star (S). Each object wires itself into the picture.
 - **Edit points**: A. Double-click a line to add a point, or a point to switch between sharp and smooth.
-- **Nodes**: press Tab or right-click the graph. Drag from one pin to another to wire them. Drop a wire on empty space to choose what comes next.
+- **Nodes**: press Tab or right-click the graph. Drag from one pin to another to wire them. Drop a wire on empty space to choose what comes next. Drop it on an input or wire that is already in use to take its place.
+- **Groups**: select nodes or shapes and press Ctrl+G (Ctrl+Shift+G ungroups). Double-click a group's title to switch between one small box and a labeled frame around its nodes. Right-click the title to rename or color it. Right-click a setting inside and choose Show on group to keep it on the closed box. On the canvas a closed group moves, resizes and turns as one shape; double-click it to reach a shape inside.
 - **Palette**: click a swatch for the fill of what is selected, right-click for its outline. Double-click a swatch to change it, or drag it onto any color setting. Palettes has ready-made ones and saves your own. The Palette and Palette Spread nodes read the same swatches, so changing the palette recolors everything wired to them.
 - **Properties panel**: select a node and click the circle beside a setting. Then click **Learn MIDI** and move a knob.
-- **Layout**: View > Layout puts the nodes beside or below the canvas (Ctrl+1, Ctrl+2, Ctrl+3). Or drag any panel by its name and drop it on the blue guides. PulsePath remembers it.
+- **Layout**: View > Layout puts the nodes beside or below the canvas (Ctrl+1, Ctrl+2, Ctrl+3). Or drag any panel by its name and drop it on the gold guides. PulsePath remembers it.
 - **Sound**: it follows your default speakers. The Audio menu has other sources and a test beat.
 - **Output only**: F11 shows just the picture, full screen. Esc returns.
 - **Live output**: PulsePath appears as a Spout source in Resolume, HeavyM and OBS (OBS needs its [Spout2 plugin](https://github.com/Off-World-Live/obs-spout2-plugin)). It sends the canvas at full size, without the interface. The Output menu turns it off or leaves the background out.

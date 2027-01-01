@@ -1,7 +1,9 @@
 #pragma once
 #include <array>
 #include <functional>
+#include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -91,9 +93,20 @@ struct Node {
   std::vector<float> state;
   bool collapsed = false;   // show only what is wired
   Path path;                // drawn anchors, for the Pen Path node
+  int group = 0;            // the Group it sits in, or 0
   const Pin& pin(int i) const { return def->in[std::min<size_t>(i, def->in.size() - 1)]; }
   int inputIndex(const std::string& pinName) const;
   std::string title() const { return name.empty() ? def->label : name; }
+};
+
+// A named box around nodes. Groups only change how the graph looks: wires, MIDI and
+// animation reach straight through them, so grouping can never change the picture.
+struct Group {
+  int id = 0, parent = 0;
+  std::string name = "Group";
+  bool open = false;  // open: a frame around its nodes; closed: one box with the wires that cross its edge
+  int tint = 0;
+  std::vector<std::pair<int, int>> shown;  // settings (node, pin) offered on the closed box
 };
 
 struct Link {
@@ -118,6 +131,7 @@ class Graph {
   std::vector<std::unique_ptr<Node>> nodes;
   std::vector<Link> links;
   std::vector<Control> controls;
+  std::vector<Group> groups;
   float width = 1920, height = 1080;
   float bpm = 120;
   Palette palette = readyPalettes()[0].colors;  // the swatches, which Palette nodes read live
@@ -131,6 +145,18 @@ class Graph {
   void disconnect(int to, int toPin);
   const Link* linkInto(int to, int toPin) const;
   bool canConnect(int from, int fromPin, int to, int toPin) const;
+
+  // --- groups ---
+  Group* findGroup(int id);
+  const Group* findGroup(int id) const { return const_cast<Graph*>(this)->findGroup(id); }
+  std::vector<int> members(int group) const;  // nodes, including those in groups inside it
+  bool isInside(int group, int ancestor) const;  // or the same
+  Group* groupNodes(const std::set<int>& nodes);  // null when there is nothing to group
+  void ungroup(int group);
+  void moveToGroup(const std::set<int>& nodes, int group);  // 0 takes them out
+  int groupOf(const std::set<int>& nodes) const;  // the group with exactly these nodes, or 0
+  // Copies groups whose nodes were all copied. `copies` maps old node to new.
+  void copyGroups(const std::map<int, int>& copies);
 
   void evaluate(const FrameContext& f);
   ShapePtr result() const;
@@ -151,6 +177,7 @@ class Graph {
   int nextId_ = 1;
   void normalizeRepeats(Node& n);
   void stepControls(float dt);
+  void pruneGroups();
   std::vector<Node*> order() const;
 };
 

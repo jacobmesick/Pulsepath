@@ -96,12 +96,44 @@ void App::duplicateSelection() {
     int from = copy.count(l.from) ? copy[l.from] : l.from;
     graph.connect(from, l.fromPin, copy[l.to], l.toPin);
   }
+  graph.copyGroups(copy);
   // A lone object should show up on the canvas, so feed it into the same Layers.
   for (auto& l : old)
     if (copy.count(l.from) && !copy.count(l.to))
       if (Node* t = graph.find(l.to); t->def->type == "layers") graph.connect(copy[l.from], l.fromPin, t->id, (int)t->in.size() - 1);
   selection.clear();
   for (auto& [a, b] : copy) selection.insert(b);
+  touch();
+}
+void App::groupSelection() {
+  std::set<int> ids = selection;
+  if (!graphFocused) {  // shapes picked on the canvas bring along the nodes that serve only them
+    for (bool grew = true; grew;) {
+      grew = false;
+      for (auto& n : graph.nodes) {
+        if (ids.count(n->id) || n->def->type == "layers" || n->def->type == "output") continue;
+        int uses = 0, mine = 0, fed = 0;
+        for (auto& l : graph.links) {
+          if (l.from == n->id) uses++, mine += ids.count(l.to) > 0;
+          if (l.to == n->id && n->pin(l.toPin).type == Type::Shape) fed += ids.count(l.from) ? 1 : 1000;
+        }
+        if ((uses && uses == mine) || (fed > 0 && fed < 1000)) ids.insert(n->id), grew = true;
+      }
+    }
+  }
+  Group* g = graph.groupNodes(ids);
+  if (!g) return say("Select the nodes or shapes to group first");
+  g->name = "Group " + std::to_string(graph.groups.size());
+  auto m = graph.members(g->id);
+  selection = {m.begin(), m.end()};
+  reveal = m[0];
+  touch();
+  say("Grouped. Double-click its title to open it.");
+}
+void App::ungroupSelection() {
+  int id = graph.groupOf(selection);
+  if (!id) return say("Select a whole group first");
+  graph.ungroup(id);
   touch();
 }
 void App::convertToPath() {
@@ -111,6 +143,7 @@ void App::convertToPath() {
   Node* q = graph.add("path", n->pos);
   q->path = p;
   q->name = n->title();
+  q->group = n->group;
   int qid = q->id, nid = n->id;
   auto old = graph.links;
   for (auto& l : old)
