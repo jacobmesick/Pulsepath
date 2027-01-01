@@ -131,7 +131,13 @@ Vec2 pivot(const Eval& e, int choicePin) {
   return {e.f.width / 2, e.f.height / 2};
 }
 template <class F> void eachColor(Item& it, F&& f) {
-  for (Paint* p : {&it.fill, &it.stroke}) p->a = f(p->a), p->b = f(p->b);
+  for (Paint* p : {&it.fill, &it.stroke}) {
+    p->a = f(p->a), p->b = f(p->b);
+    if (!p->stops) continue;
+    auto s = std::make_shared<Stops>(*p->stops);
+    for (auto& k : s->list) k.color = f(k.color);
+    p->stops = s;
+  }
 }
 
 constexpr Color kAmber{0.96f, 0.62f, 0.18f, 1};
@@ -158,6 +164,33 @@ std::vector<NodeDef> build() {
         bool open = false;
         for (auto& k : e.node.path) open |= !k.closed;
         emit(e, e.node.path, placeMat(c.x + e.num(0), c.y + e.num(1), e.num(2), e.num(3)) * Mat::translate(-c.x, -c.y), open);
+      });
+  add("import", "Import", "Objects", "A drawing from a file. It is kept inside the scene, so the file can move. Part picks one piece of it.",
+      {num("X", 960, 0, 1920, "px"), num("Y", 540, 0, 1080, "px"), num("Rotation", 0, -360, 360, "deg"),
+       num("Size", 600, 0, 2000, "px"), whole("Part", 0, 0, 50), color("No color", {0.9f, 0.9f, 0.92f, 1})},
+      S, [](const Eval& e) {
+        Node& n = e.node;
+        if (!n.art) return e.out(0, ShapePtr{});
+        const Color bare = e.col(5);
+        const int part = std::clamp(e.integer(4), 0, (int)n.art->parts.size());
+        const std::array<float, 9> key{e.num(0), e.num(1), e.num(2), e.num(3), (float)part, bare.r, bare.g, bare.b, bare.a};
+        // A large drawing that stands still costs nothing.
+        if (!n.artShape || n.artKey != key || n.artFrom != n.art.get()) {
+          const Artwork::Part& p = n.art->part(part);
+          const float k = e.num(3) / kArtSize;
+          const Vec2 c = p.box.valid() ? p.box.center() : Vec2{};  // a part turns about its own middle
+          const Mat m = Mat::translate(key[0], key[1]) * Mat::scaling(k, k) * Mat::translate(c.x, c.y) * Mat::rotate(key[2] * kPi / 180) * Mat::translate(-c.x, -c.y);
+          auto s = std::make_shared<Shape>();
+          for (int i = p.first; i < p.first + p.count; i++) {
+            Item it = n.art->items[i].item;
+            if (n.art->items[i].bare) it.fill = Paint{bare.a > 0 ? Paint::Solid : Paint::None, bare, bare, 0};
+            it.source = n.id;
+            transform(it, m);
+            s->items.push_back(std::move(it));
+          }
+          n.artShape = s, n.artKey = key, n.artFrom = n.art.get();
+        }
+        e.out(0, n.artShape);
       });
   add("rect", "Rectangle", "Objects", "",
       {num("X", 960, 0, 1920, "px"), num("Y", 540, 0, 1080, "px"), num("Rotation", 0, -360, 360, "deg"),

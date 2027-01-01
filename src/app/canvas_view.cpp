@@ -18,6 +18,9 @@ struct Overlay {  // maps between the canvas and the selected node's own space
   Mat toCanvas;               // node output space -> canvas
   Mat local;                  // node local space (before X, Y, Rotation) -> canvas
   bool valid = false;
+  bool boxed = false;
+  const Item& look() const { return boxed ? box : *own; }
+  Item box;  // stands for an imported drawing, which can have thousands of outlines
 };
 enum class Drag { None, Pan, Move, Corner, Rotate, ManyScale, ManyRotate, SelectBox, Anchor, HandleIn, HandleOut, Marquee, Create, PenHandle };
 struct State {
@@ -47,23 +50,35 @@ bool setNum(App& a, Node& n, const char* name, float v) {
   a.touch();
   return true;
 }
+void overlayFor(App& a, int id, Overlay& o);
 Overlay overlayFor(App& a, int id) {
   Overlay o;
+  overlayFor(a, id, o);
+  return o;
+}
+void overlayFor(App& a, int id, Overlay& o) {
   o.node = a.graph.find(id);
-  if (!o.node || o.node->def->category != "Objects" || !o.node->out[0].s || o.node->out[0].s->items.empty()) return o;
+  if (!o.node || o.node->def->category != "Objects" || !o.node->out[0].s || o.node->out[0].s->items.empty()) return;
   o.own = &o.node->out[0].s->items[0];
+  if (o.node->def->type == "import" && o.node->art) {
+    const Rect b = o.node->art->part((int)std::lround(o.node->live[4].n)).box;
+    if (!b.valid()) return;
+    o.box.path = makeRect(b.center(), b.size().x, b.size().y, 0);
+    transform(o.box, o.own->toCanvas);
+    o.boxed = true;
+  }
   for (auto& it : a.graph.result()->items)
     if (it.source == id) {  // the first copy stands for all of them
-      if (!o.own->toCanvas.invertible() || !it.toCanvas.invertible()) return o;
+      if (!o.own->toCanvas.invertible() || !it.toCanvas.invertible()) return;
       o.toCanvas = it.toCanvas * o.own->toCanvas.inverse();
       o.local = it.toCanvas;
       o.valid = true;
       break;
     }
-  return o;
+  return;
 }
 Rect localBounds(const Overlay& o) {
-  Path p = o.own->path;
+  Path p = o.look().path;
   transform(p, o.own->toCanvas.inverse());
   return bounds(p);
 }
@@ -99,7 +114,7 @@ void square(ImDrawList* dl, Vec2 p, float r, bool on) {
 }
 Rect boundsOn(const Overlay& o) {  // on the canvas
   Rect r;
-  for (auto& c : o.own->path)
+  for (auto& c : o.look().path)
     for (int i = 0; i < c.segments(); i++) {
       Vec2 q[4];
       segment(c, i, q);
@@ -254,7 +269,7 @@ static void interact(App& a, ImDrawList* dl, Vec2 origin, bool hovered) {
 
   // --- outlines for everything selected ---
   for (int id : a.selection)
-    if (Overlay q = overlayFor(a, id); q.valid) drawOutline(dl, q.own->path, view * q.toCanvas, ui::kAccent, px(1.3f));
+    if (Overlay q = overlayFor(a, id); q.valid) drawOutline(dl, q.look().path, view * q.toCanvas, ui::kAccent, px(1.3f));
 
   // ================= Select tool =================
   if (a.tool == Tool::Select) {
@@ -386,12 +401,16 @@ static void interact(App& a, ImDrawList* dl, Vec2 origin, bool hovered) {
         // Each shape's own middle travels with the group; its size and angle follow.
         Vec2 at{get(part.before, "X"), get(part.before, "Y")}, mid = at;
         if (n->def->type == "path") mid = mid + bounds(part.before.path).center();
-        Vec2 d = part.toCanvas.inverse().apply(t.apply(part.toCanvas.apply(mid))) - mid;
+        Vec2 own;  // from X, Y to the middle, where that grows along
+        if (n->def->type == "import" && n->art)
+          if (const Rect& b = n->art->part((int)std::lround(part.before.live[4].n)).box; b.valid()) own = b.center() * (get(part.before, "Size") / kArtSize);
+        mid = mid + own;
+        Vec2 d = part.toCanvas.inverse().apply(t.apply(part.toCanvas.apply(mid))) - mid - own * (k - 1);
         setNum(a, *n, "X", at.x + d.x), setNum(a, *n, "Y", at.y + d.y);
         const bool flipped = part.toCanvas.a * part.toCanvas.d - part.toCanvas.b * part.toCanvas.c < 0;
         if (deg != 0) setNum(a, *n, "Rotation", std::remainder(get(part.before, "Rotation") + (flipped ? -deg : deg), 360.f));
         if (k != 1)
-          for (const char* size : {"Width", "Height", "Radius", "Corner", "Scale"})
+          for (const char* size : {"Width", "Height", "Radius", "Corner", "Scale", "Size"})
             if (pinOf(*n, size) >= 0) setNum(a, *n, size, get(part.before, size) * k);
       }
     }
@@ -424,6 +443,7 @@ static void interact(App& a, ImDrawList* dl, Vec2 origin, bool hovered) {
         float was = length(st.beforeLocal.inverse().apply(st.start) - c), now = length(q - c);
         const char* name = type == "path" ? "Scale" : "Radius";
         if (type == "waveform") name = "Width";
+        if (type == "import") name = "Size";
         if (was > 1e-3f) setNum(a, *o.node, name, std::max(0.01f, get(st.before, name) * now / was));
       }
     }
@@ -808,6 +828,10 @@ void drawCanvas(App& a) {
   dl->AddRect(iv(c0), iv(c1), IM_COL32(255, 255, 255, 40));
   interact(a, dl, origin, hovered);
   if (a.zoom != z || length(a.pan - p) > 0) stayFitted = false;
+  if (Vec2 q = a.droppedAt - origin; !a.dropped.empty() && q.x >= 0 && q.y >= 0 && q.x < size.x && q.y < size.y) {
+    a.importArt(a.dropped[0], {0, (q - a.pan) * (1 / a.zoom), {}});
+    a.dropped.clear();
+  }
 
   char info[64];
   snprintf(info, sizeof info, "%.0f x %.0f   %.0f%%", a.graph.width, a.graph.height, a.zoom * 100);

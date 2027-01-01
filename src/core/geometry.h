@@ -76,10 +76,23 @@ struct Rect {
 };
 
 // --- Shapes that flow through the wires ---------------------------------
+// Any number of colors, for gradients that come from imported art.
+struct Stops {
+  struct Stop {
+    float at;
+    Color color;
+  };
+  std::vector<Stop> list;  // sorted, at least two
+};
 struct Paint {
   enum Kind { None, Solid, Linear, Radial } kind = None;
   Color a, b;
   float angle = 0;  // degrees, linear only
+  // With stops, the gradient stays where the art has it instead of fitting the outline: `place` takes the
+  // line from (0,0) to (1,0), or the circle of radius 1 around (0,0), to the canvas.
+  std::shared_ptr<const Stops> stops;
+  Mat place;
+  bool stretched() const;  // a radial one that has become an ellipse
 };
 // Where a gradient starts and ends on a shape: shared by the screen and SVG.
 struct GradientLine {

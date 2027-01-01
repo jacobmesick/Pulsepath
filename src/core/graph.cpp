@@ -418,7 +418,7 @@ void Graph::stepControls(float dt) {
 
 // --- files -----------------------------------------------------------------
 static json colorJson(Color c) { return json::array({c.r, c.g, c.b, c.a}); }
-std::string Graph::toJson() const {
+std::string Graph::toJson(bool withArt) const {
   json j;
   j["app"] = "Pulsepath";
   j["version"] = 1;
@@ -447,6 +447,10 @@ std::string Graph::toJson() const {
         pj.push_back({{"closed", c.closed}, {"anchors", a}});
       }
       k["path"] = pj;
+    }
+    if (n->art) {
+      k["art"] = n->art->id;
+      if (withArt && !j["art"].contains(n->art->id)) j["art"][n->art->id] = json::parse(writeArtwork(*n->art));
     }
     j["nodes"].push_back(k);
   }
@@ -491,6 +495,9 @@ bool Graph::fromJson(const std::string& text, std::string* error) {
       for (auto& c : j["palette"])
         if (g.palette.size() < kMaxPalette) g.palette.push_back({c.at(0), c.at(1), c.at(2), c.at(3)});
     }
+    std::map<std::string, ArtPtr> art;
+    if (j.contains("art"))
+      for (auto& [id, a] : j["art"].items()) art[id] = keepArtwork(readArtwork(a.dump()));
     int maxId = 0;
     for (auto& k : j.at("nodes")) {
       Node* n = g.add(k.at("type").get<std::string>(), {k.at("pos").at(0), k.at("pos").at(1)});
@@ -515,6 +522,10 @@ bool Graph::fromJson(const std::string& text, std::string* error) {
             o.pts.push_back({{q.at(0), q.at(1)}, {q.at(2), q.at(3)}, {q.at(4), q.at(5)}});
           n->path.push_back(o);
         }
+      if (k.contains("art")) {
+        const std::string id = k["art"];
+        n->art = art.count(id) ? art[id] : findArtwork(id);
+      }
       // Keep running state (LFO phase, smoothing) across undo.
       if (Node* old = find(n->id); old && old->def == n->def) n->state = old->state;
     }
@@ -569,8 +580,7 @@ bool Graph::fromJson(const std::string& text, std::string* error) {
 }
 
 // --- building blocks the canvas tools use -------------------------------------
-Node* placeObject(Graph& g, const std::string& type, Color fill, Color stroke, float sw) {
-  if (fill.a <= 0 && stroke.a <= 0) stroke = {1, 1, 1, 1};  // never place something invisible
+static Node* place(Graph& g, const std::string& type, bool styled, Color fill, Color stroke, float sw) {
   Node* out = g.output();
   if (!out) out = g.add("output", {900, 120});
   int outId = out->id;
@@ -595,6 +605,12 @@ Node* placeObject(Graph& g, const std::string& type, Color fill, Color stroke, f
   if (slot > 0)
     for (auto& n : g.nodes) y = std::max(y, n->pos.y + 40 + 26.f * (n->in.size() + n->out.size()));
   Vec2 base{layers->pos.x, y};
+  if (!styled) {
+    const int id = g.add(type, base - Vec2{250, 0})->id;
+    g.find(id)->group = g.find(layersId)->group;
+    g.connect(id, 0, layersId, slot);
+    return g.find(id);
+  }
   Node* style = g.add("style", base - Vec2{250, 0});
   style->in[1].c = fill, style->in[2].c = stroke, style->in[3].n = sw;
   int styleId = style->id;
@@ -605,8 +621,15 @@ Node* placeObject(Graph& g, const std::string& type, Color fill, Color stroke, f
   return g.find(shapeId);
 }
 
+Node* placeObject(Graph& g, const std::string& type, Color fill, Color stroke, float sw) {
+  if (fill.a <= 0 && stroke.a <= 0) stroke = {1, 1, 1, 1};  // never place something invisible
+  return place(g, type, true, fill, stroke, sw);
+}
+Node* placeObject(Graph& g, const std::string& type) { return place(g, type, false, {}, {}, 0); }
+
 static ColorTarget ownColors(const Node& n) {
   ColorTarget t{n.id};
+  if (n.def->type == "import" && !(n.art && n.art->hasBare())) return t;  // its one color would change nothing
   for (int i = 0; i < (int)n.def->in.size(); i++)
     if (n.def->in[i].type == Type::Color) (t.fill < 0 ? t.fill : t.outline) = i;
   return t;

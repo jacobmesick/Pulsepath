@@ -33,12 +33,28 @@
   }
 
   function rgba(d, i, a) { return 'rgba(' + Math.round(d[i] * 255) + ',' + Math.round(d[i + 1] * 255) + ',' + Math.round(d[i + 2] * 255) + ',' + d[i + 3] * a + ')'; }
+  const kPaint = 13;  // numbers before the colors: kind, line, stretched, where a stretched one goes, how many colors
   function paint(d, i) {
-    if (d[i] < 2) return rgba(d, i + 1, 1);
-    const x0 = d[i + 9], y0 = d[i + 10], x1 = d[i + 11], y1 = d[i + 12];
-    const g = d[i] === 2 ? ctx.createLinearGradient(x0, y0, x1, y1) : ctx.createRadialGradient(x0, y0, 0, x0, y0, Math.max(0.01, Math.hypot(x1 - x0, y1 - y0)));
-    g.addColorStop(0, rgba(d, i + 1, 1)), g.addColorStop(1, rgba(d, i + 5, 1));
+    if (d[i] < 2) return rgba(d, i + kPaint + 1, 1);
+    const x0 = d[i + 1], y0 = d[i + 2], x1 = d[i + 3], y1 = d[i + 4];
+    return colors(d, i, d[i] === 2 ? ctx.createLinearGradient(x0, y0, x1, y1) : ctx.createRadialGradient(x0, y0, 0, x0, y0, Math.max(0.01, Math.hypot(x1 - x0, y1 - y0))));
+  }
+  function colors(d, i, g) {
+    for (let k = 0, s = i + kPaint; k < d[i + 12]; k++, s += 5) g.addColorStop(d[s], rgba(d, s + 1, 1));
     return g;
+  }
+  // A round gradient that was stretched: canvas gradients can't be, so the whole surface is while it is painted.
+  function stretched(d, i) { return d[i + 5] ? { place: d.slice(i + 6, i + 12), paint: colors(d, i, ctx.createRadialGradient(0, 0, 0, 0, 0, 1)) } : null; }
+  function fillStretched(it, d) {
+    const p = it.stretched.place, det = p[0] * p[3] - p[1] * p[2];
+    if (Math.abs(det) < 1e-9) return ctx.fill(it.shape);
+    const x = [d[it.box], d[it.box + 2]], y = [d[it.box + 1], d[it.box + 3]], us = [], vs = [];
+    for (const a of x) for (const b of y) us.push((p[3] * (a - p[4]) - p[2] * (b - p[5])) / det), vs.push((p[0] * (b - p[5]) - p[1] * (a - p[4])) / det);
+    const u = Math.min(...us), v = Math.min(...vs);
+    ctx.save();
+    ctx.clip(it.shape), ctx.transform(...p), ctx.fillStyle = it.stretched.paint;
+    ctx.fillRect(u, v, Math.max(...us) - u, Math.max(...vs) - v);
+    ctx.restore();
   }
 
   function pen(c, it) {
@@ -140,10 +156,13 @@
     ctx.beginPath(), ctx.rect(0, 0, d[1], d[2]), ctx.clip();
     const ox = (w - d[1] * scale) / 2, oy = (h - d[2] * scale) / 2, items = [];
     for (let i = 7; i < d.length;) {
-      const it = { blend: d[i], opacity: d[i + 1], glow: d[i + 2], strength: d[i + 3], width: d[i + 4], cap: d[i + 5], join: d[i + 6], box: i + 33, shape: new Path2D() };
-      it.fill = d[i + 7] > 0 ? paint(d, i + 7) : null, it.stroke = it.width > 0 && d[i + 20] > 0 ? paint(d, i + 20) : null;
-      let n = d[i + 37];
-      for (i += 38; n > 0; n--) {
+      const it = { blend: d[i], opacity: d[i + 1], glow: d[i + 2], strength: d[i + 3], width: d[i + 4], cap: d[i + 5], join: d[i + 6], shape: new Path2D() };
+      i += 7;
+      it.fill = d[i] > 0 ? paint(d, i) : null, it.stretched = it.fill && stretched(d, i), i += kPaint + d[i + 12] * 5;
+      it.stroke = it.width > 0 && d[i] > 0 ? paint(d, i) : null, i += kPaint + d[i + 12] * 5;
+      it.box = i;
+      let n = d[i + 4];
+      for (i += 5; n > 0; n--) {
         const segments = d[i], closed = d[i + 1];
         it.shape.moveTo(d[i + 2], d[i + 3]), i += 4;
         for (let s = 0; s < segments; s++, i += 6) it.shape.bezierCurveTo(d[i], d[i + 1], d[i + 2], d[i + 3], d[i + 4], d[i + 5]);
@@ -166,7 +185,8 @@
         }
       }
       ctx.globalAlpha = Math.min(1, it.opacity);
-      if (it.fill) ctx.fill(it.shape);
+      if (it.stretched) fillStretched(it, d);
+      else if (it.fill) ctx.fill(it.shape);
       if (it.stroke) ctx.stroke(it.shape);
     }
     ctx.restore();

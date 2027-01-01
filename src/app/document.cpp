@@ -88,7 +88,7 @@ void App::duplicateSelection() {
     Node* n = graph.find(id);
     if (!n || n->def->type == "output") continue;
     Node* c = graph.add(n->def->type, n->pos + Vec2{40, 40});
-    c->in = n->in, c->path = n->path, c->name = n->name, c->collapsed = n->collapsed;
+    c->in = n->in, c->path = n->path, c->art = n->art, c->name = n->name, c->collapsed = n->collapsed;
     if (n->def->in.size() && n->def->in.back().repeats) c->in.resize(n->def->in.size());
     c->live = c->in;
     copy[id] = c->id;
@@ -141,6 +141,7 @@ void App::ungroupSelection() {
 }
 void App::convertToPath() {
   Node* n = graph.find(primary());
+  if (n && importToPaths(n->id)) return;
   if (!n || n->def->category != "Objects" || n->def->type == "path" || n->out[0].s == nullptr || n->out[0].s->items.empty()) return;
   Path p = n->out[0].s->items[0].path;
   Node* q = graph.add("path", n->pos);
@@ -204,7 +205,7 @@ bool App::open(const std::string& path) {
   return true;
 }
 bool App::save(const std::string& path) {
-  if (!writeFile(path, graph.toJson())) return say("Could not save to that location"), false;
+  if (!writeFile(path, graph.toJson(true))) return say("Could not save to that location"), false;
   file = path;
   unsaved = false;
   say("Saved");

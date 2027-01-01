@@ -8,6 +8,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "artwork.h"
 #include "audio_analysis.h"
 #include "geometry.h"
 #include "palette.h"
@@ -94,6 +95,10 @@ struct Node {
   std::vector<float> state;
   bool collapsed = false;   // show only what is wired
   Path path;                // drawn anchors, for the Pen Path node
+  ArtPtr art;               // the drawing an Import node holds
+  ShapePtr artShape;        // that drawing in place, kept while nothing about it changes
+  std::array<float, 9> artKey{};
+  const Artwork* artFrom = nullptr;
   int group = 0;            // the Group it sits in, or 0
   const Pin& pin(int i) const { return def->in[std::min<size_t>(i, def->in.size() - 1)]; }
   int inputIndex(const std::string& pinName) const;
@@ -172,7 +177,9 @@ class Graph {
   int learning = -1;  // index into controls waiting for a knob, or -1
   void midiMessage(int channel, int number, float value01, bool isNote);
 
-  std::string toJson() const;
+  // Imported drawings can be large, so they are only written `withArt` for a file that leaves this
+  // program. Otherwise they are named, and fromJson finds them again by that name.
+  std::string toJson(bool withArt = false) const;
   bool fromJson(const std::string& text, std::string* error = nullptr);
 
  private:
@@ -204,6 +211,8 @@ Graph starterScene();
 // Adds a shape node to the picture: wires it through a Style node into Layers
 // and the output, creating those if needed. Returns the shape node.
 Node* placeObject(Graph& g, const std::string& type, Color fill, Color stroke, float strokeWidth);
+// The same without a Style, for what brings its own colors.
+Node* placeObject(Graph& g, const std::string& type);
 
 // Which settings a palette click changes for a selected node: its own colors, or those of
 // the nearest Style or Gradient on its wires. Pins are -1 where there is nothing to set.

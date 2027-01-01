@@ -33,13 +33,16 @@ std::string exportSvg(const Graph& g) {
     GradientLine l = gradientLine(p, r);
     ++id;
     std::string stops;
-    for (int i = 0; i < 2; i++) {
-      Color c = i ? p.b : p.a;
-      stops += fmt("<stop offset=\"%d\" stop-color=\"%s\" stop-opacity=\"%.3f\"/>", i, hex(c).c_str(), clamp01(c.a));
-    }
+    auto stop = [&](float at, Color c) { stops += fmt("<stop offset=\"%g\" stop-color=\"%s\" stop-opacity=\"%.3f\"/>", at, hex(c).c_str(), clamp01(c.a)); };
+    if (p.stops)
+      for (auto& k : p.stops->list) stop(k.at, k.color);
+    else stop(0, p.a), stop(1, p.b);
     if (p.kind == Paint::Linear)
       defs += fmt("<linearGradient id=\"g%d\" gradientUnits=\"userSpaceOnUse\" x1=\"%.3f\" y1=\"%.3f\" x2=\"%.3f\" y2=\"%.3f\">", id,
                   l.from.x, l.from.y, l.to.x, l.to.y) + stops + "</linearGradient>\n";
+    else if (p.stretched())
+      defs += fmt("<radialGradient id=\"g%d\" gradientUnits=\"userSpaceOnUse\" cx=\"0\" cy=\"0\" r=\"1\" gradientTransform=\"matrix(%.5f %.5f %.5f %.5f %.3f %.3f)\">", id,
+                  p.place.a, p.place.b, p.place.c, p.place.d, p.place.e, p.place.f) + stops + "</radialGradient>\n";
     else
       defs += fmt("<radialGradient id=\"g%d\" gradientUnits=\"userSpaceOnUse\" cx=\"%.3f\" cy=\"%.3f\" r=\"%.3f\">", id, l.from.x,
                   l.from.y, length(l.to - l.from)) + stops + "</radialGradient>\n";

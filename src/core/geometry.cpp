@@ -49,7 +49,20 @@ Color lerp(Color a, Color b, float t) {
   return {lerp(a.r, b.r, t), lerp(a.g, b.g, t), lerp(a.b, b.b, t), lerp(a.a, b.a, t)};
 }
 
+bool Paint::stretched() const {
+  Vec2 u{place.a, place.b}, v{place.c, place.d};
+  const float n = std::max(dot(u, u), dot(v, v));
+  return stops && kind == Radial && (std::fabs(dot(u, v)) > n * 0.01f || std::fabs(dot(u, u) - dot(v, v)) > n * 0.01f);
+}
 GradientLine gradientLine(const Paint& p, const Rect& r) {
+  if (p.stops) {
+    const Vec2 from{p.place.e, p.place.f}, u{p.place.a, p.place.b}, v{p.place.c, p.place.d};
+    if (p.kind == Paint::Radial) return {from, from + Vec2{std::max(0.01f, p.place.scale()), 0}};
+    // The colors run along `u` but their bands lie along `v`, which a stretch may have tilted.
+    const Vec2 n{v.y, -v.x};
+    const float nn = dot(n, n);
+    return {from, from + (nn > 1e-12f ? n * (dot(u, n) / nn) : u)};
+  }
   Vec2 c = r.center(), h = r.size() * 0.5f;
   if (p.kind == Paint::Radial) return {c, c + Vec2{std::max(1.f, std::max(h.x, h.y)), 0}};
   float a = p.angle * kPi / 180;
@@ -121,6 +134,8 @@ void transform(Item& it, const Mat& m) {
   it.toCanvas = m * it.toCanvas;
   it.strokeWidth *= m.scale();
   it.glow *= m.scale();
+  for (Paint* p : {&it.fill, &it.stroke})
+    if (p->stops) p->place = m * p->place;
 }
 
 // --- measuring --------------------------------------------------------------

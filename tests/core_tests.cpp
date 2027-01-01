@@ -4,9 +4,11 @@
 #include <cstring>
 
 #include "core/arrange.h"
+#include "core/artwork.h"
 #include "core/graph.h"
 #include "core/replay.h"
 #include "core/wallpaper.h"
+#include "import/import.h"
 using namespace pp;
 
 static int failures = 0, checks = 0;
@@ -573,8 +575,73 @@ static void svg() {
   fwrite(s.data(), 1, s.size(), o), fclose(o);
 }
 
+static ImportResult readSvg(const std::string& inside, const char* head = "viewBox=\"0 0 100 100\"") { return importFile("t.svg", "<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\" " + std::string(head) + ">" + inside + "</svg>"); }
+static void pathData() {
+  Path p = parsePathData("M10 10h20v20H10z m50,0 l10-10.5.5.5");
+  CHECK(p.size() == 2 && p[0].closed && p[0].pts.size() == 4 && !p[1].closed && p[1].pts.size() == 3);
+  NEAR(p[1].pts[0].p.x, 60, 1e-3), NEAR(p[1].pts[2].p.x, 70.5, 1e-3), NEAR(p[1].pts[2].p.y, 0, 1e-3);
+  Path arc = parsePathData("M0 50A50 50 0 01100 50");  // flags without spaces
+  NEAR(contourLength(arc[0]), kPi * 50, 0.2);
+  CHECK(parsePathData("M0 0L10 10 L oops 5 5")[0].pts.size() == 2);
+  CHECK(parsePathData("").empty() && parsePathData("L5 5").empty());
+}
+static void importing() {
+  auto near = [](Color c, float r, float g, float b) { return std::fabs(c.r - r) < 0.01f && std::fabs(c.g - g) < 0.01f && std::fabs(c.b - b) < 0.01f; };
+  // Style sheets, groups, and a shape without a color.
+  auto r = readSvg("<style>.a{fill:#f00} #b{fill:rgb(0,255,0)}</style><g transform=\"translate(10 0)\"><rect class=\"a\" width=\"40\" height=\"20\"/></g><circle id=\"b\" cx=\"80\" cy=\"10\" r=\"10\"/><rect y=\"50\" width=\"10\" height=\"10\"/>");
+  CHECK(r.error.empty() && r.art.items.size() == 3 && r.art.left.empty());
+  CHECK(near(r.art.items[0].item.fill.a, 1, 0, 0) && near(r.art.items[1].item.fill.a, 0, 1, 0) && r.art.items[2].bare && !r.art.items[0].bare);
+  NEAR(bounds(r.art.items[0].item.path).size().x, 40 * kArtSize / 90, 0.5);
+
+  // Holes by the even-odd rule, clipping and plain masks.
+  auto area = [](const ImportResult& r, size_t i = 0) { return std::fabs(signedArea(r.art.items.at(i).item.path)) * std::pow(r.toPage.scale(), 2); };
+  NEAR(area(readSvg("<path fill-rule=\"evenodd\" d=\"M0 0h90v90h-90zM30 30h30v30h-30z\"/>")), 7200, 5);
+  NEAR(area(readSvg("<clipPath id=\"c\"><rect width=\"20\" height=\"20\"/></clipPath><rect clip-path=\"url(#c)\" width=\"90\" height=\"10\"/>")), 200, 1);
+  NEAR(area(readSvg("<mask id=\"m\"><rect width=\"50\" height=\"50\" fill=\"#fff\"/><rect width=\"10\" height=\"50\"/></mask><rect mask=\"url(#m)\" width=\"90\" height=\"10\"/>")), 400, 1);
+
+  // Gradients with many colors, and everything that can't come along is named.
+  r = readSvg("<linearGradient id=\"g\"><stop stop-color=\"red\"/><stop offset=\".5\" stop-color=\"lime\"/><stop offset=\"1\" stop-color=\"blue\"/></linearGradient><rect width=\"10\" height=\"10\" fill=\"url(#g)\"/><text>hi</text><image/><image/>");
+  CHECK(r.art.items.at(0).item.fill.kind == Paint::Linear && r.art.items[0].item.fill.stops && r.art.items[0].item.fill.stops->list.size() == 3);
+  CHECK(r.art.left.find("text") != r.art.left.npos && r.art.left.find("2 pictures") != r.art.left.npos);
+
+  // Broken and hostile files.
+  CHECK(!readSvg("<use id=\"a\" href=\"#a\"/><g id=\"b\"><use href=\"#b\"/></g>").error.empty());
+  CHECK(!readSvg("").error.empty() && !importFile("a.svg", "").error.empty() && !importFile("a.svg", "MZ\x90 nonsense").error.empty());
+  std::string deep;
+  for (int i = 0; i < 20000; i++) deep += "<g>";
+  readSvg(deep + "<rect width=\"1\" height=\"1\"/>");
+  std::string bomb = "<g id=\"u0\"><rect width=\"9\" height=\"9\"/></g>";
+  for (int i = 1; i < 30; i++) bomb += "<g id=\"u" + std::to_string(i) + "\"><use href=\"#u" + std::to_string(i - 1) + "\"/><use href=\"#u" + std::to_string(i - 1) + "\"/></g>";
+  CHECK(!readSvg(bomb).error.empty());
+  CHECK(importFile("x.svg", "<!DOCTYPE svg [<!ENTITY a \"x\"><!ENTITY b \"&a;&a;&a;\">]><svg viewBox=\"0 0 9 9\"><title>&b;</title><rect width=\"9\" height=\"9\"/></svg>").error.empty());
+  std::string tangle = "<path fill-rule=\"evenodd\" d=\"M0 0";
+  srand(3);
+  for (int i = 0; i < 9000; i++) tangle += "L" + std::to_string(rand() % 1000) + " " + std::to_string(rand() % 1000);
+  CHECK(readSvg(tangle + "z\"/>").art.left.find("tangled") != std::string::npos);
+
+  // In a scene: kept inside the file, one part at a time, and undo only names it.
+  r = readSvg("<g id=\"one\"><rect width=\"40\" height=\"40\" fill=\"#00f\"/></g><g id=\"two\"><rect x=\"60\" width=\"40\" height=\"20\"/></g>");
+  CHECK(r.art.parts.size() == 2 && r.art.parts[1].name == "two");
+  Graph g;
+  Node* n = placeObject(g, "import", {1, 1, 1, 1}, {1, 1, 1, 1}, 2);
+  auto art = keepArtwork(std::move(r.art));
+  n->art = art;
+  const int id = n->id;
+  FrameContext f;
+  g.evaluate(f);
+  CHECK(g.find(id)->out[0].s->items.size() == 2);
+  CHECK(g.toJson().size() < 4000 && g.toJson().find(art->id) != std::string::npos);
+  for (bool whole : {false, true}) {
+    Graph back;
+    CHECK(back.fromJson(g.toJson(whole), nullptr));
+    back.find(id)->in[4].n = 2;
+    back.evaluate(f);
+    CHECK(back.find(id)->out[0].s->items.size() == 1);
+  }
+}
+
 int main() {
-  geometry(), direction(), trimming(), warping(), booleans(), audio(), beatDetection(), graphRules(), everyNodeSurvives(), openingScene(), saveAndLoad(), midiLearn(), decimals(), replay(), grouping(), arranging(), bigScenes(), wallpaper(), palettes(), triggers(), svg();
+  geometry(), direction(), trimming(), warping(), booleans(), audio(), beatDetection(), graphRules(), everyNodeSurvives(), openingScene(), saveAndLoad(), midiLearn(), decimals(), replay(), grouping(), arranging(), bigScenes(), wallpaper(), palettes(), triggers(), svg(), pathData(), importing();
   printf("%d node types. %d checks, %d failed\n", (int)nodeLibrary().size(), checks, failures);
   return failures != 0;
 }

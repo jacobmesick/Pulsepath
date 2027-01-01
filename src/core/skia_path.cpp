@@ -1,6 +1,8 @@
 // Going between our paths and Skia's, and the shape maths Skia does for us.
 #include "skia_path.h"
 
+#include <algorithm>
+
 #include "include/core/SkPaint.h"
 #include "include/core/SkPathBuilder.h"
 #include "include/core/SkPathIter.h"
@@ -97,6 +99,39 @@ static SkPath solid(const Path& p) {  // open paths count as closed, as they do 
   Path c = p;
   for (auto& k : c) k.closed = true;
   return toSkia(c);
+}
+int crossings(const Path& a, const Path& b, int limit) {
+  struct Edge {
+    Rect r;
+    bool second;
+  };
+  std::vector<Edge> e;
+  for (const Path* p : {&a, &b}) {
+    for (auto& c : *p)
+      for (int i = 0; i < std::max(c.segments(), 0); i++) {
+        Vec2 q[4];
+        segment(c, i, q);
+        Rect r;
+        for (auto& v : q) r.add(v);
+        e.push_back({r, p == &b});
+      }
+    if (&a == &b) break;
+  }
+  std::sort(e.begin(), e.end(), [](const Edge& x, const Edge& y) { return x.r.min.x < y.r.min.x; });
+  int64_t looked = 0;
+  int n = 0;
+  for (size_t i = 0; i < e.size(); i++)
+    for (size_t k = i + 1; k < e.size() && e[k].r.min.x < e[i].r.max.x; k++) {
+      if (e[k].r.min.y < e[i].r.max.y && e[k].r.max.y > e[i].r.min.y) n++;
+      if (n >= limit || ++looked > 50000000) return limit;
+    }
+  return n;
+}
+std::optional<Path> evenOddToWinding(const Path& p) {
+  if (p.size() > 1500) return {};  // sorting out what is inside what would take minutes
+  SkPath s = solid(p);
+  s.setFillType(SkPathFillType::kEvenOdd);
+  return winding(Simplify(s));
 }
 std::optional<Path> skiaBoolean(const Path& a, const Path& b, BoolOp op) {
   static const SkPathOp ops[] = {kUnion_SkPathOp, kDifference_SkPathOp, kIntersect_SkPathOp, kXOR_SkPathOp};

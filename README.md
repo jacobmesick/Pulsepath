@@ -28,6 +28,7 @@ It needs 64-bit Windows 10 or newer and a graphics card with OpenGL 4.2. AMD, In
 - **Output only**: F11 shows just the picture, full screen. Esc returns.
 - **Live output**: PulsePath appears as a Spout source in Resolume, HeavyM and OBS (OBS needs its [Spout2 plugin](https://github.com/Off-World-Live/obs-spout2-plugin)). It sends the canvas at full size, without the interface. The Output menu turns it off or leaves the background out.
 - **Replay**: the last minute of canvas and sound is always in memory. F5, F6, F7 and F8 save the last 15, 30, 45 or 60 seconds as an MP4 in Videos\PulsePath. The Replay menu does the same, and can wait for a MIDI pad. It uses the graphics card's own encoder (NVENC on NVIDIA).
+- **Import**: File > Import drawing (Ctrl+I), or drop an SVG on the canvas or on a node. The drawing is kept inside the scene, and the program says what it could not bring in (text, pictures and filters, for example).
 - **Export**: File > Export SVG or PNG saves the current moment.
 - **Wallpaper Engine**: File > Add to Wallpaper Engine makes a live wallpaper that moves to your music, and puts it straight in its Installed list. What is on the Properties panel becomes the wallpaper's settings, and so do the background color and every MIDI Knob and MIDI Note node, because a controller can't reach a wallpaper. They start where they stood when you exported. Without Wallpaper Engine on the same computer, Export wallpaper folder writes the files; drag `index.html` onto Create Wallpaper in its editor.
 
@@ -39,6 +40,7 @@ It needs 64-bit Windows 10 or newer and a graphics card with OpenGL 4.2. AMD, In
 | Desktop audio, beat detection | Working |
 | Properties panel and MIDI Learn | Working, not yet tried with a physical controller |
 | Color palette, including .gpl files from Inkscape and GIMP | Working |
+| SVG import | Working. Compared with a browser on about 1,100 real files |
 | SVG and PNG export | Working. Combine keeps true curves; Offset turns them into fine straight segments |
 | Spout output | Working. Checked on Windows with a software graphics driver, not yet with Resolume, OBS or HeavyM |
 | NDI output | Not planned unless another computer has to receive the picture |

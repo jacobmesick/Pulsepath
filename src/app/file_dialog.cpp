@@ -35,8 +35,15 @@ template <class F> static std::string onDialogThread(F&& show) {
 }
 static std::string ask(HWND owner, const char* name, const char* ext, bool save) {
   wchar_t file[2048] = L"";
-  std::wstring e = wide(ext), filter = wide(name) + L" (*." + e + L")";
-  filter.push_back(0), filter += L"*." + e, filter.push_back(0), filter.push_back(0);
+  std::wstring e = wide(ext), all;  // "svg;ai" offers both
+  for (size_t i = 0; i <= e.size();) {
+    size_t k = std::min(e.find(L';', i), e.size());
+    all += (all.empty() ? L"*." : L";*.") + e.substr(i, k - i);
+    i = k + 1;
+  }
+  e = e.substr(0, e.find(L';'));
+  std::wstring filter = wide(name) + L" (" + all + L")";
+  filter.push_back(0), filter += all, filter.push_back(0), filter.push_back(0);
   OPENFILENAMEW o{};
   o.lStructSize = sizeof o;
   o.hwndOwner = owner;
@@ -105,7 +112,7 @@ std::string askSaveFile(const char* n, const char* e) { return onDialogThread([&
 }  // namespace pp
 #else
 namespace pp {  // development builds only: fixed names in the working folder
-std::string askOpenFile(const char*, const char* e) { return std::string("scene.") + e; }
+std::string askOpenFile(const char*, const char* e) { std::string x = e; return "scene." + x.substr(0, x.find(';')); }
 std::string askSaveFile(const char*, const char* e) { return std::string("scene.") + e; }
 std::string askFolder(const char*) { return "."; }
 std::string wallpaperProjects() { return ""; }

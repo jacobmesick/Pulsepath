@@ -105,11 +105,12 @@ static void CALLBACK keepAlive(HWND window, UINT, UINT_PTR id, DWORD) {
 
 int main(int argc, char** argv) {
   // Automation flags, used by the tests: --test-beat, --frames N, --shot file.png, --size WxH, --output, --empty, --no-spout, --layout N,
-  // --timing (how long each part of a frame takes), --clip file.mp4 (runs 20 s, saves the last 15 and closes)
+  // --timing (how long each part of a frame takes), --clip file.mp4 (runs 20 s, saves the last 15 and closes),
+  // --import drawing.svg
   const char* shot = nullptr;
   int frames = 0, layout = 0, width = 1600, height = 900;
   bool timing = false, testBeat = false, output = false, empty = false, spout = true;
-  std::string openPath, pngPath, svgPath, clipPath, wallpaperPath;
+  std::string openPath, pngPath, svgPath, clipPath, wallpaperPath, importPath;
   for (int i = 1; i < argc; i++) {
     auto next = [&] { return i + 1 < argc ? argv[++i] : ""; };
     if (!strcmp(argv[i], "--test-beat")) testBeat = true;
@@ -123,6 +124,7 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[i], "--png")) pngPath = next();
     else if (!strcmp(argv[i], "--svg")) svgPath = next();
     else if (!strcmp(argv[i], "--wallpaper")) wallpaperPath = next();
+    else if (!strcmp(argv[i], "--import")) importPath = next();
     else if (!strcmp(argv[i], "--clip")) clipPath = next();
     else if (!strcmp(argv[i], "--size")) sscanf(next(), "%dx%d", &width, &height);
     else openPath = argv[i];
@@ -187,6 +189,15 @@ int main(int argc, char** argv) {
     }
 
     crashlog::note("sound: %s", app.capture.current().name.c_str());
+    glfwSetWindowUserPointer(window, &app);
+    glfwSetDropCallback(window, [](GLFWwindow* w, int n, const char** paths) {
+      App& a = *(App*)glfwGetWindowUserPointer(w);
+      double x, y;
+      glfwGetCursorPos(w, &x, &y);
+      a.dropped.assign(paths, paths + n), a.droppedAt = {(float)x, (float)y};
+      if (n > 1) a.say("One drawing at a time: only the first file is used.");
+    });
+    if (!importPath.empty()) app.importArt(importPath);
     Engine eng{app, frames > 0};
 #ifdef _WIN32
     engine = &eng;
@@ -230,6 +241,7 @@ int main(int argc, char** argv) {
         eng.timing.lap(3);
         drawProperties(app);
       }
+      app.finishImport();
       eng.timing.lap(4);
       app.settleUndo(ImGui::IsMouseDown(0) || ImGui::IsAnyItemActive());
       if (app.outputOnly != wasOutput && !frames) {

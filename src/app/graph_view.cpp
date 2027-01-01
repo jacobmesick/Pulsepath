@@ -468,7 +468,14 @@ static void drawNode(App& a, Node& n, ImDrawList* dl, Vec2 origin) {
     ImGui::PushFont(nullptr, ui::kFontSize);
     if (ImGui::MenuItem(n.collapsed ? "Show all settings" : "Collapse")) n.collapsed = !n.collapsed, a.touch();
     if (ImGui::MenuItem("Duplicate", "Ctrl+D")) a.duplicateSelection();
-    if (n.def->category == "Objects" && n.def->type != "path" && ImGui::MenuItem("Convert to path", "Ctrl+Shift+C")) a.convertToPath();
+    const int id = n.id;
+    if (n.def->type == "import" && ImGui::MenuItem("Choose file...")) a.chooseArt({id, {}, {}});
+    if (n.def->type == "import" && n.art && !n.art->parts.empty() && ImGui::MenuItem("Split into parts")) a.splitImport();
+    else if (n.def->category == "Objects" && n.def->type != "path" && ImGui::MenuItem(n.def->type == "import" ? "Convert to paths" : "Convert to path", "Ctrl+Shift+C")) a.convertToPath();
+    if (!a.graph.find(id)) {  // replaced by others
+      ImGui::PopFont(), ImGui::EndPopup(), ImGui::PopFont(), ImGui::PopID();
+      return;
+    }
     ImGui::Separator();
     if (ImGui::MenuItem("Group", "Ctrl+G")) a.groupSelection();
     if (ImGui::BeginMenu("Move to group", !a.graph.groups.empty())) {
@@ -692,6 +699,15 @@ void drawGraph(App& a) {
     }
     a.select(n->id);
     a.touch();
+    if (d->type == "import") a.chooseArt({n->id, {}, {}});
+  }
+  if (!a.dropped.empty() && ImRect(iv(origin), iv(origin + size)).Contains(iv(a.droppedAt))) {
+    App::Place to;
+    to.graph = (a.droppedAt - origin - a.graphPan) * (1 / u);
+    for (auto& n : a.graph.nodes)
+      if (Rect r = rectOf(a, *n); n->def->type == "import" && !closedOver(a, *n) && to.graph->x > r.min.x && to.graph->x < r.max.x && to.graph->y > r.min.y && to.graph->y < r.max.y) to.node = n->id;
+    a.importArt(a.dropped[0], to);
+    a.dropped.clear();
   }
 
   ImGui::SetCursorScreenPos({origin.x + px(10), origin.y + size.y - px(36)});

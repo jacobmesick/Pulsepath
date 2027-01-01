@@ -46,6 +46,17 @@ struct Renderer::Impl {
   static void setPaint(SkPaint& sp, const Paint& p, const Rect& r, float opacity) {
     if (p.kind == Paint::Solid) return sp.setColor4f(toSkia(p.a, opacity), nullptr);
     GradientLine l = gradientLine(p, r);
+    if (p.stops) {
+      std::vector<SkColor4f> c;
+      std::vector<float> at;
+      for (auto& s : p.stops->list) c.push_back(toSkia(s.color, opacity)), at.push_back(clamp01(s.at));
+      SkGradient g({c, at, SkTileMode::kClamp}, {});
+      const SkPoint pts[2] = {{l.from.x, l.from.y}, {l.to.x, l.to.y}};
+      const SkMatrix m = SkMatrix::MakeAll(p.place.a, p.place.c, p.place.e, p.place.b, p.place.d, p.place.f, 0, 0, 1);
+      auto shader = p.kind == Paint::Linear ? SkShaders::LinearGradient(pts, g) : SkShaders::RadialGradient({0, 0}, 1, g, &m);
+      if (!shader) return sp.setColor4f(c.back(), nullptr);  // squashed flat
+      return sp.setShader(shader);
+    }
     SkColor4f c[2] = {toSkia(p.a, opacity), toSkia(p.b, opacity)};
     SkGradient g({c, SkTileMode::kClamp}, {});
     SkPoint pts[2] = {{l.from.x, l.from.y}, {l.to.x, l.to.y}};

@@ -17,8 +17,14 @@ static std::vector<float> list;
 static void put(Color c) { list.insert(list.end(), {clamp01(c.r), clamp01(c.g), clamp01(c.b), clamp01(c.a)}); }
 static void put(const Paint& p, const Rect& r) {
   GradientLine l = p.kind == Paint::Linear || p.kind == Paint::Radial ? gradientLine(p, r) : GradientLine{};
-  list.push_back((float)p.kind), put(p.a), put(p.b);
-  list.insert(list.end(), {l.from.x, l.from.y, l.to.x, l.to.y});
+  list.insert(list.end(), {(float)p.kind, l.from.x, l.from.y, l.to.x, l.to.y});
+  list.insert(list.end(), {(float)p.stretched(), p.place.a, p.place.b, p.place.c, p.place.d, p.place.e, p.place.f});
+  if (p.kind == Paint::None) return list.push_back(0);
+  if (p.stops) {
+    list.push_back((float)p.stops->list.size());
+    for (auto& s : p.stops->list) list.push_back(clamp01(s.at)), put(s.color);
+  } else if (p.kind == Paint::Solid) list.insert(list.end(), {1, 0}), put(p.a);
+  else list.insert(list.end(), {2, 0}), put(p.a), list.push_back(1), put(p.b);
 }
 
 extern "C" {
