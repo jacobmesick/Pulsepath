@@ -38,10 +38,12 @@ class ArtBuilder {
     std::shared_ptr<const Path> clip;  // on the page
   };
   void add(const Draw& d);
+  void knockOut(size_t first);  // everything from this piece on is a knockout group
   void part(const std::string& name);  // what follows belongs to this one
   void leave(const std::string& what, const std::string& many = "");  // counted
   void note(const std::string& sentence);
   bool full() const { return full_; }
+  const std::vector<Artwork::Piece>& pieces() const { return art_.items; }
   ImportResult finish(const std::string& emptyMessage);
   std::shared_ptr<const Path> intersect(const std::shared_ptr<const Path>& a, Path b);
   // The exact shape maths, except for tangles that would take minutes: those keep the first shape.

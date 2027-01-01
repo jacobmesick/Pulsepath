@@ -13,6 +13,7 @@
 namespace pp {
 namespace {
 using std::string;
+int whole(double v) { return std::isfinite(v) ? (int)std::clamp(v, -1e9, 1e9) : 0; }
 struct Obj;
 using Arr = std::vector<Obj>;
 using Dict = std::map<string, Obj>;
@@ -210,7 +211,7 @@ class File {
   std::map<int, Obj> all_;
 
   string predicted(const string& s, const Obj& p) const {
-    const int kind = (int)num(p, "Predictor", 1);
+    const int kind = whole(num(p, "Predictor", 1));
     if (kind < 10) return s;  // TIFF's kind is only used for pictures
     const size_t bytes = (size_t)std::clamp(num(p, "Colors", 1) * num(p, "BitsPerComponent", 8) / 8, 1., 64.), row = (size_t)std::clamp(std::ceil(num(p, "Columns", 1) * num(p, "Colors", 1) * num(p, "BitsPerComponent", 8) / 8), 1., 1e6);
     string out;
@@ -321,7 +322,7 @@ class Function {
       return;
     }
     if (!o.d || depth > 8) return;
-    type_ = (int)f.num(o, "FunctionType", -1);
+    type_ = whole(f.num(o, "FunctionType", -1));
     domain_ = f.nums(f.get(o, "Domain")), range_ = f.nums(f.get(o, "Range"));
     if (type_ == 2) {
       c0_ = f.nums(f.get(o, "C0")), c1_ = f.nums(f.get(o, "C1")), power_ = (float)f.num(o, "N", 1);
@@ -336,7 +337,7 @@ class Function {
       if (parts_.empty() || bounds_.size() + 1 < parts_.size()) type_ = -1;
       encode_.resize(parts_.size() * 2, 1);
     } else if (type_ == 0) {
-      data_ = f.data(o), size_ = f.nums(f.get(o, "Size")), bits_ = (int)f.num(o, "BitsPerSample", 8);
+      data_ = f.data(o), size_ = f.nums(f.get(o, "Size")), bits_ = whole(f.num(o, "BitsPerSample", 8));
       encode_ = f.nums(f.get(o, "Encode")), decode_ = f.nums(f.get(o, "Decode"));
       if (decode_.size() < range_.size()) decode_ = range_;
       if (size_.empty() || range_.size() < 2 || domain_.size() < size_.size() * 2 || (bits_ != 8 && bits_ != 16)) type_ = -1;
@@ -452,11 +453,11 @@ class Function {
       if (o == "dup") { const float a = pop(); s.push_back(a), s.push_back(a); }
       else if (o == "pop") pop();
       else if (o == "exch") { const float b = pop(), a = pop(); s.push_back(b), s.push_back(a); }
-      else if (o == "index") { const int n = (int)pop(); s.push_back(n >= 0 && n < (int)s.size() ? s[s.size() - 1 - n] : 0); }
-      else if (o == "copy") { const int n = (int)pop(); if (n > 0 && n <= (int)s.size() && n < 50) { const size_t a = s.size() - n; for (int k = 0; k < n; k++) s.push_back(s[a + k]); } }
+      else if (o == "index") { const int n = whole(pop()); s.push_back(n >= 0 && n < (int)s.size() ? s[s.size() - 1 - n] : 0); }
+      else if (o == "copy") { const int n = whole(pop()); if (n > 0 && n <= (int)s.size() && n < 50) { const size_t a = s.size() - n; for (int k = 0; k < n; k++) s.push_back(s[a + k]); } }
       else if (o == "roll") {
-        int j = (int)pop();
-        const int n = (int)pop();
+        int j = whole(pop());
+        const int n = whole(pop());
         if (n > 0 && n <= (int)s.size()) j = ((j % n) + n) % n, std::rotate(s.end() - n, s.end() - j, s.end());
       }
       else if (o == "neg") s.push_back(-pop());
@@ -508,7 +509,7 @@ struct Space {
       }
       case Indexed: {
         std::vector<float> c;
-        const int i = std::max(0, (int)at(0));
+        const int i = std::max(0, whole(at(0)));
         for (int k = 0; base && k < base->n; k++) c.push_back((size_t)(i * base->n + k) < table.size() ? (unsigned char)table[i * base->n + k] / 255.f : 0);
         if (base && base->kind == Lab && c.size() > 2) c[0] *= 100, c[1] = c[1] * 255 - 128, c[2] = c[2] * 255 - 128;
         return base ? base->color(c) : Color{0, 0, 0, 1};
@@ -529,7 +530,23 @@ struct Ink {
   Color color{0, 0, 0, 1};
   Obj pattern;
 };
+// How see-through a soft mask makes things, along a gradient.
+struct Fade {
+  Paint::Kind kind = Paint::Solid;
+  Mat place;
+  std::vector<std::pair<float, float>> list;  // position and opacity
+  bool picture = false;                       // made from pixels, which can't be followed
+  float at(float t) const {
+    if (list.empty()) return 1;
+    for (size_t i = 1; i < list.size(); i++)
+      if (t <= list[i].first) return lerp(list[i - 1].second, list[i].second, list[i].first > list[i - 1].first ? clamp01((t - list[i - 1].first) / (list[i].first - list[i - 1].first)) : 1);
+    return list.back().second;
+  }
+};
 struct State {
+  float groupAlpha = 1;
+  Blend groupBlend = Blend::Normal;
+  std::shared_ptr<const Fade> fade;
   Mat m;
   Ink fill, stroke;
   float width = 1, miter = 10, offset = 0, fillAlpha = 1, strokeAlpha = 1;
@@ -557,7 +574,7 @@ class Reader {
       if (Obj kids = f_.get(o, "Kids"); kids.a) {
         for (auto& k : *kids.a)
           if (k.kind != Obj::Ref || seen.insert(k.n).second) self(self, f_.get(k), box, crop, res, turn, depth + 1);
-      } else if (!pages++) page = o, box_ = f_.nums(crop.a ? crop : box), inherited = res, turn_ = (int)turn.n;
+      } else if (!pages++) page = o, box_ = f_.nums(crop.a ? crop : box), inherited = res, turn_ = whole(turn.n);
     };
     walk(walk, f_.get(f_.root, "Pages"), {}, {}, {}, {}, 0);
     if (!page.d) {  // a damaged tree: any page will do
@@ -571,6 +588,7 @@ class Reader {
     const float w = box_[2] - box_[0], h = box_[3] - box_[1];
     if (!(w > 0) || !(h > 0)) return r.error = "The page in this file has no size.", r;
     layers();
+    hair_ = std::max(w, h) / 1500;
 
     State s;
     s.m = Mat{1, 0, 0, -1, -box_[0], box_[3]};
@@ -602,8 +620,10 @@ class Reader {
   ArtBuilder b_;
   std::vector<float> box_;
   int turn_ = 0, ops_ = 0, texts_ = 0;
-  bool missing_ = false;
+  bool missing_ = false, inMask_ = false;
+  int pictures_ = 0;
   Path page_;
+  float hair_ = 0.25f;  // the thinnest line that still shows
   std::set<double> hidden_;
   std::vector<std::pair<bool, double>> marked_;  // for each open mark: does it hide, and which layer it is
   int hiding_ = 0;
@@ -672,7 +692,11 @@ class Reader {
     if (name == "CalGray" || name == "CalRGB" || name == "DeviceGray" || name == "DeviceRGB" || name == "DeviceCMYK") return space(at(0), res, depth + 1);
     if (name == "Lab") return plain(Space::Lab, 3);
     if (name == "ICCBased") {
-      const int n = (int)f_.num(at(1), "N", 3);
+      const int n = whole(f_.num(at(1), "N", 3));
+      if (n == 3) {  // Illustrator describes spot colors in Lab this way
+        const Obj other = f_.get(at(1), "Alternate");
+        if ((other.a && !other.a->empty() && f_.get((*other.a)[0]).isName("Lab")) || (at(1).size < 4000000 && f_.data(at(1)).substr(0, 20).find("Lab ") == 16)) return plain(Space::Lab, 3);
+      }
       return plain(n == 1 ? Space::Gray : n == 4 ? Space::Cmyk : Space::Rgb, n == 1 || n == 4 ? n : 3);
     }
     if (name == "Pattern") {
@@ -697,7 +721,7 @@ class Reader {
   SpacePtr named(const Obj& o, const Obj& res) { return space(o, res); }
 
   Paint shading(const Obj& sh, const Mat& m, const Obj& res, float alpha) {
-    const int type = (int)f_.num(sh, "ShadingType", 0);
+    const int type = whole(f_.num(sh, "ShadingType", 0));
     const auto cs = space(f_.get(sh, "ColorSpace"), res);
     const auto at = f_.nums(f_.get(sh, "Coords"));
     const Function fn(f_, f_.get(sh, "Function"));
@@ -725,7 +749,7 @@ class Reader {
       return {Paint::Solid, c, c};
     }
     if (!k.pattern.d) return {};
-    if (f_.num(k.pattern, "PatternType", 1) != 2) return b_.leave("a pattern", "patterns"), Paint{Paint::Solid, {0.5f, 0.5f, 0.5f, alpha}, {}};
+    if (f_.num(k.pattern, "PatternType", 1) != 2) return pictures_++, b_.leave("a pattern", "patterns"), Paint{Paint::Solid, {0.5f, 0.5f, 0.5f, alpha}, {}};
     return shading(f_.get(k.pattern, "Shading"), start * matrix(f_.get(k.pattern, "Matrix")), res, alpha);
   }
   Mat matrix(const Obj& o) const {
@@ -733,18 +757,89 @@ class Reader {
     return v.size() < 6 ? Mat{} : Mat{v[0], v[1], v[2], v[3], v[4], v[5]};
   }
 
+  // Reads a soft mask by drawing it somewhere else and looking at what came out.
+  std::shared_ptr<const Fade> mask(const Obj& o, const State& s) {
+    const Obj form = f_.get(o, "G");
+    auto fade = std::make_shared<Fade>();
+    const bool light = f_.get(o, "S").isName("Luminosity");
+    ArtBuilder mine;
+    std::swap(mine, b_);
+    const int pictures = std::exchange(pictures_, 0);
+    State in;
+    in.m = s.m * matrix(f_.get(form, "Matrix"));
+    in.clip = std::make_shared<const Path>(page_);
+    play(f_.data(form), f_.get(form, "Resources"), in, 6);
+    std::swap(mine, b_);
+    fade->picture = std::exchange(pictures_, pictures) > 0;
+    auto made = mine.pieces();
+    if (made.empty() && !fade->picture && light) return fade->list = {{0, 0.f}}, fade;  // all black: hidden
+    if (made.size() != 1 || fade->picture) return fade;
+    const Paint& p = made[0].item.fill;
+    auto strength = [&](Color c) { return (light ? 0.2126f * c.r + 0.7152f * c.g + 0.0722f * c.b : 1) * c.a * made[0].item.opacity; };
+    fade->kind = p.stops ? p.kind : Paint::Solid, fade->place = p.place;
+    if (p.stops)
+      for (auto& k : p.stops->list) fade->list.push_back({k.at, strength(k.color)});
+    else fade->list = {{0, strength(p.a)}};
+    return fade;
+  }
+  // Gives a color or gradient the fade of the mask. False when the two can't be put into one gradient.
+  static bool apply(const Fade& f, Paint& p) {
+    if (f.list.empty()) return false;
+    if (f.kind == Paint::Solid || p.kind == Paint::None) {
+      const float k = f.list[0].second;
+      p.a.a *= k, p.b.a *= k;
+      if (p.stops) {
+        auto s = std::make_shared<Stops>(*p.stops);
+        for (auto& q : s->list) q.color.a *= k;
+        p.stops = s;
+      }
+      return true;
+    }
+    auto s = std::make_shared<Stops>();
+    if (!p.stops) {
+      for (auto [at, k] : f.list) s->list.push_back({at, {p.a.r, p.a.g, p.a.b, p.a.a * k}});
+      if (s->list.size() < 2) return false;
+      p.kind = f.kind, p.place = f.place;
+    } else {
+      const Mat d = f.place.inverse() * p.place;  // both have to run the same way
+      if (f.kind != p.kind || std::fabs(d.a - 1) + std::fabs(d.b) + std::fabs(d.e) + (p.kind == Paint::Radial ? std::fabs(d.c) + std::fabs(d.d - 1) + std::fabs(d.f) : 0) > 0.05f) return false;
+      std::vector<float> at;
+      for (auto& q : p.stops->list) at.push_back(q.at);
+      for (auto& q : f.list) at.push_back(q.first);
+      std::sort(at.begin(), at.end()), at.erase(std::unique(at.begin(), at.end()), at.end());
+      auto& c = p.stops->list;
+      for (float t : at) {
+        size_t i = 1;
+        while (i + 1 < c.size() && t > c[i].at) i++;
+        Color k = lerp(c[i - 1].color, c[i].color, c[i].at > c[i - 1].at ? clamp01((t - c[i - 1].at) / (c[i].at - c[i - 1].at)) : 1);
+        k.a *= f.at(t), s->list.push_back({t, k});
+      }
+    }
+    p.a = s->list.front().color, p.b = s->list.back().color, p.stops = s;
+    return true;
+  }
+  void put(ArtBuilder::Draw& d, const State& s) {
+    d.opacity *= s.groupAlpha;
+    if (d.blend == Blend::Normal) d.blend = s.groupBlend;
+    if (s.fade) {
+      if (s.fade->picture) return b_.leave("a soft shadow or glow", "soft shadows or glows");  // without its mask it would be a solid block
+      if (!apply(*s.fade, d.fill) || !apply(*s.fade, d.stroke)) b_.leave("a soft mask", "soft masks");
+    }
+    b_.add(d);
+  }
+
   void looks(const Obj& g, State& s) {
     if (!g.d) return;
     for (auto& [key, v] : *g.d) {
       const Obj o = f_.get(v);
       if (key == "LW") s.width = (float)o.n;
-      else if (key == "LC") s.cap = std::clamp((int)o.n, 0, 2);
-      else if (key == "LJ") s.join = std::clamp((int)o.n, 0, 2);
+      else if (key == "LC") s.cap = std::clamp(whole(o.n), 0, 2);
+      else if (key == "LJ") s.join = std::clamp(whole(o.n), 0, 2);
       else if (key == "ML") s.miter = (float)o.n;
       else if (key == "D" && o.a && o.a->size() > 1) s.dash = f_.nums(f_.get((*o.a)[0])), s.offset = (float)f_.get((*o.a)[1]).n;
       else if (key == "ca") s.fillAlpha = clamp01((float)o.n);
       else if (key == "CA") s.strokeAlpha = clamp01((float)o.n);
-      else if (key == "SMask" && o.d) b_.leave("a soft mask", "soft masks");
+      else if (key == "SMask") s.fade = o.d && !inMask_ ? (inMask_ = true, mask(o, s)) : nullptr, inMask_ = false;
       else if (key == "BM") {
         static const std::pair<const char*, Blend> modes[] = {{"Normal", Blend::Normal}, {"Compatible", Blend::Normal}, {"Screen", Blend::Screen}, {"Multiply", Blend::Multiply}, {"Overlay", Blend::Overlay},
           {"Difference", Blend::Difference}, {"Exclusion", Blend::Exclusion}, {"ColorDodge", Blend::ColorDodge}};
@@ -803,9 +898,9 @@ class Reader {
         d.path = path, d.place = s.m;
         transform(d.path, s.m.inverse());
         d.evenOdd = evenOdd, d.blend = s.blend, d.clip = s.clip;
-        d.width = std::max(s.width, 0.25f / std::max(1e-6f, s.m.scale())), d.miter = std::max(1.f, s.miter), d.cap = s.cap, d.join = s.join;
+        d.width = std::max(s.width, hair_ / std::max(1e-6f, s.m.scale())), d.miter = std::max(1.f, s.miter), d.cap = s.cap, d.join = s.join;
         d.dash = s.dash, d.dashOffset = s.offset;
-        b_.add(d);
+        put(d, s);
       }
     };
     auto done = [&] {  // the clip takes effect after the path has been used
@@ -879,8 +974,8 @@ class Reader {
       else if (k == "W") clip = 1;
       else if (k == "W*") clip = 2;
       else if (k == "w") s.width = std::fabs(n(0));
-      else if (k == "J") s.cap = std::clamp((int)n(0), 0, 2);
-      else if (k == "j") s.join = std::clamp((int)n(0), 0, 2);
+      else if (k == "J") s.cap = std::clamp(whole(n(0)), 0, 2);
+      else if (k == "j") s.join = std::clamp(whole(n(0)), 0, 2);
       else if (k == "M") s.miter = n(0);
       else if (k == "d") s.dash = v.empty() ? std::vector<float>{} : f_.nums(v[0]), s.offset = n(1);
       else if (k == "gs") { if (!v.empty()) looks(f_.get(f_.get(res, "ExtGState"), v[0].s.c_str()), s); }
@@ -899,7 +994,7 @@ class Reader {
           ArtBuilder::Draw d;
           d.fill = shading(f_.get(f_.get(res, "Shading"), v[0].s.c_str()), s.m, res, s.fillAlpha);
           d.path = s.clip ? *s.clip : page_, d.blend = s.blend;
-          b_.add(d);
+          put(d, s);
         }
       }
       else if (k == "Do") {
@@ -907,10 +1002,14 @@ class Reader {
         const string kind = f_.get(form, "Subtype").s;
         const Obj oc = f_.raw(form, "OC");
         if (hiding_ || (oc.kind != Obj::Null && isHidden(oc))) {}
-        else if (kind == "Image") b_.leave("a picture", "pictures");
+        else if (kind == "Image") pictures_++, b_.leave("a picture", "pictures");
         else if (kind == "Form") {
           State in = s;
           in.m = s.m * matrix(f_.get(form, "Matrix"));
+          if (f_.get(form, "Group").d) {  // fades and blends as a whole
+            in.groupAlpha *= s.fillAlpha, in.fillAlpha = in.strokeAlpha = 1;
+            if (s.blend != Blend::Normal) in.groupBlend = s.blend, in.blend = Blend::Normal;
+          }
           auto q = f_.nums(f_.get(form, "BBox"));
           if (q.size() > 3) {
             Path edge = makeRect({(q[0] + q[2]) / 2, (q[1] + q[3]) / 2}, std::fabs(q[2] - q[0]), std::fabs(q[3] - q[1]), 0);
@@ -918,13 +1017,15 @@ class Reader {
             in.clip = b_.intersect(s.clip, edge);
           }
           Obj own = f_.get(form, "Resources");
+          const size_t first = b_.pieces().size();
           play(f_.data(form), own.d ? own : res, in, depth + 1);
+          if (f_.get(f_.get(form, "Group"), "K").n) b_.knockOut(first);
         }
       }
       else if (k == "BMC") beginMark(v.empty() ? Obj{} : v[0], {}, res);
       else if (k == "BDC") beginMark(v.empty() ? Obj{} : v[0], v.size() > 1 ? v[1] : Obj{}, res);
       else if (k == "EMC") { if (marked_.size() > marks) endMark(); }
-      else if (k == "Tr") mode = (int)n(0);
+      else if (k == "Tr") mode = whole(n(0));
       else if (k == "Tj" || k == "TJ" || k == "'" || k == "\"") {
         texts_++;
         if (!v.empty() && v.back().s.find("PDF Content") != string::npos) missing_ = true;
@@ -938,7 +1039,7 @@ class Reader {
           if (Lexer::space(content[to - 1]) && (to + 2 >= content.size() || Lexer::space(content[to + 2]))) { to += 2; break; }
         }
         x.at = to;
-        if (!hiding_) b_.leave("a picture", "pictures");
+        if (!hiding_) pictures_++, b_.leave("a picture", "pictures");
       }
       v.clear();
     }

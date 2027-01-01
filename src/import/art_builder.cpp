@@ -41,10 +41,27 @@ bool ArtBuilder::affordable(const Path& a, const Path& b) {
   work_ -= n + 20;
   return true;
 }
-Path ArtBuilder::combine(const Path& a, const Path& b, BoolOp op) { return affordable(a, b) ? booleanOp(a, b, op) : a; }
+// The quick maths works to a thousandth and up to a million, so drawings are resized for it.
+static Path straight(const Path& a, const Path& b, BoolOp op) {
+  Rect r = outlineBox(a);
+  for (Vec2 v : {outlineBox(b).min, outlineBox(b).max})
+    if (!b.empty()) r.add(v);
+  const float size = std::max({r.size().x, r.size().y, 1e-6f}), s = size < 2000 || size > 1e5f ? 2000 / size : 1;
+  const Mat to = Mat::scaling(s, s) * Mat::translate(-r.center().x, -r.center().y);
+  Path x = a, y = b;
+  transform(x, to), transform(y, to);
+  x = straightBoolean(x, y, op);
+  transform(x, to.inverse());
+  return x;
+}
+Path ArtBuilder::combine(const Path& a, const Path& b, BoolOp op) {
+  if (!affordable(a, b)) return a;
+  const float n = (float)(countPoints(a) + countPoints(b));
+  return n < 6000 ? booleanOp(a, b, op) : straight(a, b, op);  // the curved maths compares every point with every other
+}
 Path ArtBuilder::evenOdd(const Path& p) {
   if (p.size() == 1 && p[0].pts.size() < 4) return p;
-  if (affordable(p, p))
+  if (countPoints(p) < 12000 && affordable(p, p))
     if (auto w = evenOddToWinding(p)) return *w;
   return p;
 }
@@ -112,7 +129,8 @@ void ArtBuilder::put(Item it, bool bare) {
 
 void ArtBuilder::add(const Draw& d) {
   if (full_ || d.path.empty() || !finite(d.path) || d.opacity <= 0.001f) return;
-  auto see = [](const Paint& p) { return p.kind != Paint::None && (p.stops || p.a.a > 0.001f); };
+  // Less than one step of a screen's 256 shows as nothing.
+  auto see = [&](const Paint& p) { return p.kind != Paint::None && (p.stops || p.a.a * d.opacity > 0.0025f); };
   const bool fill = see(d.fill), stroke = see(d.stroke) && d.width > 0;
   if (!fill && !stroke) return;
   if (d.clip && d.clip->empty()) return;
@@ -170,6 +188,72 @@ void ArtBuilder::add(const Draw& d) {
     it.path = line, it.stroke = d.stroke, it.strokeWidth = d.width * d.place.scale();
   }
   put(std::move(it), false);
+}
+
+// Drops the points of a straight-edged shape that hardly bend it, and slivers.
+static void thin(Path& p, float e) {
+  for (auto& c : p) {
+    std::vector<Anchor> keep;
+    for (size_t i = 0; i < c.pts.size(); i++) {
+      const Vec2 at = c.pts[i].p;
+      if (!keep.empty() && length(at - keep.back().p) < e) continue;
+      if (!keep.empty() && i + 1 < c.pts.size()) {
+        const Vec2 d = c.pts[i + 1].p - keep.back().p, q = at - keep.back().p;
+        const float l = length(d);
+        if (l > e && std::fabs(d.x * q.y - d.y * q.x) / l < e / 2 && dot(q, d) > 0 && dot(q, d) < l * l) continue;
+      }
+      keep.push_back(c.pts[i]);
+    }
+    c.pts = std::move(keep);
+  }
+  std::erase_if(p, [&](auto& c) { return c.pts.size() < 3 || std::fabs(signedArea(Path{c})) < e * e; });
+}
+
+// In a group whose shapes knock each other out, only the topmost shape shows at any place. Blends from
+// see-through to dark are made of hundreds of these, so steps that look alike become one shape.
+void ArtBuilder::knockOut(size_t first) {
+  auto& all = art_.items;
+  if (full_ || first + 1 >= all.size() || (!art_.parts.empty() && art_.parts.back().first > (int)first)) return;
+  auto seen = [](const Item& it) { Color c = it.fill.a; c.a *= it.opacity; return c; };
+  bool through = false;
+  for (size_t i = first; i < all.size(); i++) {
+    const Item& it = all[i].item;
+    if (it.fill.kind != Paint::Solid || it.stroke.kind != Paint::None || it.blend != Blend::Normal) return;
+    through |= seen(it).a < 0.999f;
+  }
+  if (!through) return;
+  std::vector<Artwork::Piece> out;
+  Path cover;
+  for (size_t end = all.size(); end > first;) {
+    const Color c = seen(all[end - 1].item);
+    Artwork::Piece top = all[end - 1];
+    Path run;
+    size_t from = end;
+    while (from > first) {
+      const Color k = seen(all[from - 1].item);
+      if (std::max({std::fabs(k.r - c.r), std::fabs(k.g - c.g), std::fabs(k.b - c.b), std::fabs(k.a - c.a)}) > 0.004f) break;
+      from--;
+    }
+    const size_t step = std::max<size_t>(1, (end - from) / 8);  // neighbors hardly differ, so some are enough
+    for (size_t i = from; i < end; i = i + step < end || i + 1 == end ? i + step : end - 1) {
+      Path p = all[i].item.path;
+      if (signedArea(p) < 0)
+        for (auto& q : p) {
+          std::reverse(q.pts.begin(), q.pts.end());
+          for (auto& a : q.pts) std::swap(a.in, a.out);
+        }
+      run.insert(run.end(), p.begin(), p.end());
+    }
+    end = from;
+    if (!affordable(run, cover)) return;
+    const float e = length(outlineBox(run).size()) / 4000;
+    Path left = straight(run, cover, BoolOp::Subtract);
+    thin(left, e), top.item.path = left;
+    cover = straight(cover, run, BoolOp::Union), thin(cover, e);
+    if (!top.item.path.empty()) out.push_back(std::move(top));
+  }
+  all.resize(first);
+  all.insert(all.end(), std::make_move_iterator(out.rbegin()), std::make_move_iterator(out.rend()));
 }
 
 void ArtBuilder::part(const std::string& name) { art_.parts.push_back({name.substr(0, 80), (int)art_.items.size(), 0, {}}); }

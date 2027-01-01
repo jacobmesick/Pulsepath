@@ -195,7 +195,8 @@ int insertAnchor(Contour& c, int seg, float t) {
 static int stepsFor(const Vec2 q[4], float tol) {
   Vec2 d1 = q[0] - q[1] * 2 + q[2], d2 = q[1] - q[2] * 2 + q[3];
   float m = std::max(length(d1), length(d2));
-  return std::clamp((int)std::ceil(std::sqrt(0.75f * m / tol)), 1, 64);  // Wang's formula
+  const float n = std::ceil(std::sqrt(0.75f * m / tol));
+  return n < 64 ? std::max((int)n, 1) : 64;  // Wang's formula
 }
 std::vector<Vec2> flatten(const Contour& c, float tol) {
   std::vector<Vec2> out;
@@ -426,11 +427,12 @@ Path trim(const Path& p, float start, float end, float offset) {
 // Skia keeps true curves but gives up on some tangled input. Clipper2 never does,
 // at the price of turning curves into fine straight pieces, so it is the backup.
 namespace c2 = Clipper2Lib;
+static double fits(float v) { return std::isnan(v) ? 0 : std::clamp(v, -1.5e6f, 1.5e6f); }  // it fails on larger ones
 static c2::PathsD toClipper(const Path& p) {
   c2::PathsD out;
   for (auto& c : p) {
     c2::PathD k;
-    for (Vec2 v : flatten(c, 0.05f)) k.push_back({v.x, v.y});
+    for (Vec2 v : flatten(c, 0.05f)) k.push_back({fits(v.x), fits(v.y)});
     if (k.size() > 2) out.push_back(std::move(k));
   }
   return out;
@@ -449,6 +451,9 @@ Path booleanOp(const Path& a, const Path& b, BoolOp op) {
 #ifndef PULSEPATH_NO_SKIA  // the wallpaper player leaves Skia out to stay small
   if (auto p = skiaBoolean(a, b, op)) return *p;
 #endif
+  return straightBoolean(a, b, op);
+}
+Path straightBoolean(const Path& a, const Path& b, BoolOp op) {
   c2::ClipType t = op == BoolOp::Union       ? c2::ClipType::Union
                    : op == BoolOp::Subtract  ? c2::ClipType::Difference
                    : op == BoolOp::Intersect ? c2::ClipType::Intersection

@@ -180,6 +180,7 @@ Contour smoothThrough(const std::vector<Vec2>& pts, const std::vector<char>& cor
 enum class BoolOp { Union, Subtract, Intersect, Exclude };
 std::optional<Path> skiaBoolean(const Path& a, const Path& b, BoolOp op);  // nothing if Skia gives up
 Path booleanOp(const Path& a, const Path& b, BoolOp op);
+Path straightBoolean(const Path& a, const Path& b, BoolOp op);  // turns curves into short lines, and stays quick with very many points
 Path offsetPath(const Path& p, float amount, bool round);
 
 template <class F> Path displace(const Path& p, int perContour, F&& fn) {

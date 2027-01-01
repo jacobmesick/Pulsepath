@@ -640,6 +640,47 @@ static void importing() {
   }
 }
 
+// Puts a PDF together around one page of drawing. The tables at its end may be missing: reading doesn't need them.
+static ImportResult readPdf(const std::string& page, const std::string& resources = "", const std::string& more = "") {
+  return importFile("a.ai", "%PDF-1.5\n1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj\n2 0 obj <</Type/Pages/Count 1/Kids[3 0 R]>> endobj\n"
+    "3 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]/Contents 4 0 R/Resources<<" + resources + ">>>> endobj\n"
+    "4 0 obj <</Length " + std::to_string(page.size()) + ">> stream\n" + page + "\nendstream endobj\n" + more + "trailer <</Root 1 0 R>>\n%%EOF");
+}
+static void importingPdf() {
+  auto near = [](Color c, float r, float g, float b) { return std::fabs(c.r - r) < 0.02f && std::fabs(c.g - g) < 0.02f && std::fabs(c.b - b) < 0.02f; };
+  auto form = [](int id, const std::string& s, const std::string& group) {
+    return std::to_string(id) + " 0 obj <</Type/XObject/Subtype/Form/BBox[0 0 200 100]" + group + "/Length " + std::to_string(s.size()) + ">> stream\n" + s + "\nendstream endobj\n";
+  };
+  auto r = readPdf("1 0 0 rg 0 0 100 50 re f q 2 0 0 2 0 0 cm 0 1 0 RG 3 w 10 10 m 50 40 l S Q BT (hi) Tj ET");
+  CHECK(r.error.empty() && r.art.items.size() == 2 && r.art.left.find("text") != r.art.left.npos);
+  CHECK(near(r.art.items.at(0).item.fill.a, 1, 0, 0) && near(r.art.items.at(1).item.stroke.a, 0, 1, 0));
+  NEAR(r.art.items.at(1).item.strokeWidth * r.toPage.scale(), 6, 0.01);
+  CHECK(bounds(r.art.items[0].item.path).center().y > bounds(r.art.items[1].item.path).center().y - 200);  // a page counts from its bottom
+
+  // Layers become parts, a hidden one stays away, and a group fades as a whole.
+  r = readPdf("/OC /A BDC 0 0 10 10 re f EMC /OC /B BDC 0 0 50 50 re f EMC /OC /C BDC /G gs /F Do EMC", "/Properties<</A 5 0 R/B 6 0 R/C 8 0 R>>/ExtGState<</G<</ca 0.5>>>>/XObject<</F 7 0 R>>",
+    "5 0 obj <</Type/OCG/Name(Sky)>> endobj 6 0 obj <</Type/OCG/Name(Hidden)>> endobj 8 0 obj <</Type/OCG/Name(Sea)>> endobj\n" + form(7, "20 20 10 10 re f", "/Group<</S/Transparency>>") +
+    "1 0 obj <</Type/Catalog/Pages 2 0 R/OCProperties<</OCGs[5 0 R 6 0 R 8 0 R]/D<</OFF[6 0 R]>>>>>> endobj\n");
+  CHECK(r.error.empty() && r.art.items.size() == 2 && r.art.parts.size() == 2 && r.art.parts[0].name == "Sky");
+  NEAR(r.art.items.at(1).item.opacity * r.art.items[1].item.fill.a.a, 0.5, 0.01);
+
+  // Shapes that knock each other out don't add up.
+  std::string steps;
+  for (int i = 0; i < 400; i++) steps += "/G gs " + std::to_string(i * 0.1) + " 0 100 100 re f ";
+  r = readPdf("/F Do", "/XObject<</F 7 0 R>>", form(7, steps, "/Group<</S/Transparency/K true>>/Resources<</ExtGState<</G<</ca 0.3>>>>>>"));
+  CHECK(r.error.empty() && r.art.items.size() == 1);
+  NEAR(bounds(r.art.items.at(0).item.path).size().x * r.toPage.scale(), 139.9, 1);
+
+  // Cut off anywhere, or with numbers that make no sense, it never breaks.
+  const std::string whole = "%PDF-1.4\n1 0 obj <</Type/Page/MediaBox[0 0 9 9]/Contents 2 0 R>> endobj 2 0 obj <</Length 40>> stream\n1 0 0 rg 0 0 9 9 re f 99999999999 J\nendstream endobj";
+  CHECK(importFile("a.pdf", whole).art.items.size() == 1);
+  for (size_t i = 0; i < whole.size(); i++) importFile("a.pdf", whole.substr(0, i));
+  CHECK(!importFile("a.ai", "%PDF-1.4 nothing").error.empty());
+
+  // Combining survives numbers far off the canvas.
+  straightBoolean(makeRect({0, 0}, 1e20f, 5, 0), makeRect({3, 3}, 1e7f, 1e30f, 0), BoolOp::Union);
+}
+
 static void pointNodes() {
   Graph g;
   const int path = placeObject(g, "path", {1, 1, 1, 1}, {1, 1, 1, 1}, 2)->id;
@@ -711,7 +752,7 @@ static void pointNodes() {
 }
 
 int main() {
-  geometry(), direction(), trimming(), warping(), booleans(), audio(), beatDetection(), graphRules(), everyNodeSurvives(), openingScene(), saveAndLoad(), midiLearn(), decimals(), replay(), grouping(), arranging(), bigScenes(), wallpaper(), palettes(), triggers(), svg(), pathData(), importing(), pointNodes();
+  geometry(), direction(), trimming(), warping(), booleans(), audio(), beatDetection(), graphRules(), everyNodeSurvives(), openingScene(), saveAndLoad(), midiLearn(), decimals(), replay(), grouping(), arranging(), bigScenes(), wallpaper(), palettes(), triggers(), svg(), pathData(), importing(), importingPdf(), pointNodes();
   printf("%d node types. %d checks, %d failed\n", (int)nodeLibrary().size(), checks, failures);
   return failures != 0;
 }
