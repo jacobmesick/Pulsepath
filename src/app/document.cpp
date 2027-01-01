@@ -61,6 +61,7 @@ void App::finishPen(bool closed) {
     Node* n = placeObject(graph, "path", f, s, strokeWidth);
     n->path = {pen};
     select(n->id);
+    reveal = n->id;
     touch();
   }
   pen = {};

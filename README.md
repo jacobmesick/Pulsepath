@@ -1,1 +1,50 @@
-# Pulsepath
+# PulsePath
+
+A vector drawing program for Windows that moves to music. You draw shapes on a canvas, and nodes beside it decide how they look, repeat, bend and react to whatever your computer is playing. Any setting can go on the Properties panel and be learned by a MIDI knob.
+
+## Using it
+
+- **Draw**: Pen (P), Rectangle (R), Ellipse (E), Polygon (G), Star (S). Each object wires itself into the picture.
+- **Edit points**: A. Double-click a line to add a point, or a point to switch between sharp and smooth.
+- **Nodes**: press Tab or right-click the graph. Drag from one pin to another to wire them. Drop a wire on empty space to choose what comes next.
+- **Properties panel**: select a node and click the circle beside a setting. Then click **Learn MIDI** and move a knob.
+- **Sound**: it follows your default speakers. The Audio menu has other sources and a test beat.
+- **Output only**: F11 shows just the picture, full screen. Esc returns.
+- **Export**: File > Export SVG or PNG saves the current moment.
+
+## Status
+
+| Part | State |
+|---|---|
+| Drawing, point editing, node graph, animation, math, logic | Working |
+| Desktop audio, beat detection | Working |
+| Properties panel and MIDI Learn | Working, not yet tried with a physical controller |
+| SVG and PNG export | Working. Combine and Offset turn curves into fine straight segments |
+| Spout / NDI output | Next |
+| Replay buffer (15, 30, 45, 60 s) | Planned |
+| Wallpaper Engine export | Planned |
+
+## Building
+
+Needs CMake 3.24+, Python 3 and Clang. Libraries download by themselves at pinned versions.
+
+Windows, with Visual Studio 2022 or newer and its "C++ Clang tools" component:
+
+    cmake -S . -B build -A x64 -T ClangCL
+    cmake --build build --config Release
+    ctest --test-dir build -C Release
+
+From Linux, for Windows (`clang`, `mingw-w64`, `ninja-build`):
+
+    cmake -S . -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-windows-cross.cmake
+    ninja -C build
+
+## Where things are
+
+- `src/core`: shapes, node library (`nodes.cpp`), graph, audio analysis, SVG. No window or graphics card needed, so this is what the tests cover.
+- `src/app`: the interface. `renderer.cpp` is the only file that knows about Rive.
+- `src/io`: desktop audio and MIDI input.
+
+To add a node, add one entry to `src/core/nodes.cpp`. It appears in the menu, the graph, the panel, MIDI Learn and saved files with no other changes.
+
+The interface font is IBM Plex Sans Condensed (SIL Open Font License, `assets/OFL.txt`).

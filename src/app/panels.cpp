@@ -271,8 +271,13 @@ void drawMenuBar(App& a) {
   ImGui::SameLine(0, px(24));
   ImGui::TextDisabled("%s", ImGui::GetTime() < a.statusUntil ? a.status.c_str() : title.c_str());
 
-  float right = px(96 + 18 + 74 + 44 + 62 + 40);
+  bool test = a.capture.current().kind == AudioCapture::TestBeat;
+  float right = px(96 + 18 + 74 + 44 + 62 + 40 + (test ? 74 : 0));
   ImGui::SameLine(ImGui::GetWindowWidth() - right);
+  if (test) {  // never let the built-in beat pass for real music
+    ImGui::TextColored({0.96f, 0.62f, 0.18f, 1}, "Test beat");
+    ui::tooltip("Moving to a built-in beat, not to your music. Choose a source in the Audio menu.");
+  }
   audioMeter(a);
   ImGui::SetNextItemWidth(px(74));
   if (ImGui::DragFloat("##bpm", &a.graph.bpm, 0.25f, 40, 240, "%.1f BPM", ImGuiSliderFlags_AlwaysClamp)) a.touch();
@@ -285,6 +290,8 @@ void handleShortcuts(App& a) {
   auto& io = ImGui::GetIO();
   if (ImGui::IsKeyPressed(ImGuiKey_F11, false)) a.outputOnly = !a.outputOnly;
   if (a.outputOnly && ImGui::IsKeyPressed(ImGuiKey_Escape)) a.outputOnly = false;
+  if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) && ImGui::GetCurrentContext()->OpenPopupStack.Size > 0 && pending == Pending::None)
+    ImGui::ClosePopupToLevel(0, true);
   if (io.WantTextInput || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) return;
   auto key = [](ImGuiKey k) { return ImGui::IsKeyPressed(k, false); };
   if (io.KeyCtrl) {

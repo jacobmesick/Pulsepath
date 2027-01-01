@@ -45,6 +45,7 @@ struct App {
   Vec2 graphPan{30, 30};
   float graphZoom = 0.8f;
   bool fitGraph = true;
+  int reveal = 0;  // a node made from the canvas that should be brought into view
   bool graphFocused = false;
 
   // document

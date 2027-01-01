@@ -2,6 +2,7 @@
 #include <cmath>
 #include <cstring>
 #include <map>
+#include <utility>
 
 #include "app.h"
 #include "imgui_internal.h"
@@ -281,6 +282,10 @@ void drawGraph(App& a) {
   dl->PushClipRect(iv(origin), iv(origin + size), true);
   dl->AddRectFilled(iv(origin), iv(origin + size), IM_COL32(31, 32, 36, 255));
 
+  if (Node* n = a.graph.find(std::exchange(a.reveal, 0))) {
+    Vec2 p = a.graphPan + n->pos * px(a.graphZoom), q = p + Vec2{kWidth, heightOf(a, *n)} * px(a.graphZoom);
+    if (p.x < 0 || p.y < 0 || q.x > size.x || q.y > size.y) a.fitGraph = true;
+  }
   if (a.fitGraph && !a.graph.nodes.empty()) {
     Rect r;
     for (auto& n : a.graph.nodes) r.add(n->pos), r.add(n->pos + Vec2{kWidth, heightOf(a, *n)});

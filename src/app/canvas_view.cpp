@@ -487,6 +487,7 @@ static void interact(App& a, ImDrawList* dl, Vec2 origin, bool hovered) {
         line.a = 0;
         st.creating = placeObject(a.graph, type, a.fill, line, a.strokeWidth)->id;
         a.select(st.creating);
+        a.reveal = st.creating;
       }
       if (Node* n = a.graph.find(st.creating)) {
         bool radial = a.tool == Tool::Polygon || a.tool == Tool::Star;
