@@ -272,7 +272,7 @@ static void drawNode(App& a, Node& n, ImDrawList* dl, Vec2 origin) {
 
 void drawGraph(App& a) {
   ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
-  ImGui::Begin("Nodes", nullptr, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoMove);
+  ImGui::Begin("Nodes", nullptr, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
   ImGui::PopStyleVar();
   auto& io = ImGui::GetIO();
   Vec2 size = vv(ImGui::GetContentRegionAvail()), origin = vv(ImGui::GetCursorScreenPos());
@@ -286,6 +286,11 @@ void drawGraph(App& a) {
     Vec2 p = a.graphPan + n->pos * px(a.graphZoom), q = p + Vec2{kWidth, heightOf(a, *n)} * px(a.graphZoom);
     if (p.x < 0 || p.y < 0 || q.x > size.x || q.y > size.y) a.fitGraph = true;
   }
+  // Until the view is moved by hand, keep every node in sight when the panel changes size.
+  static Vec2 lastSize, fittedPan;
+  static float fittedZoom = 0;
+  if (length(size - lastSize) > 0 && a.graphZoom == fittedZoom && length(a.graphPan - fittedPan) == 0) a.fitGraph = true;
+  lastSize = size;
   if (a.fitGraph && !a.graph.nodes.empty()) {
     Rect r;
     for (auto& n : a.graph.nodes) r.add(n->pos), r.add(n->pos + Vec2{kWidth, heightOf(a, *n)});
@@ -293,6 +298,7 @@ void drawGraph(App& a) {
     a.graphZoom = std::clamp(std::min((size.x - 2 * m) / px(r.size().x), (size.y - 2 * m) / px(r.size().y)), 0.2f, 1.f);
     a.graphPan = (size - r.size() * px(a.graphZoom)) * 0.5f - r.min * px(a.graphZoom);
     a.fitGraph = false;
+    fittedPan = a.graphPan, fittedZoom = a.graphZoom;
   }
   float u = px(a.graphZoom), step = 32 * u;
   while (step < px(14)) step *= 2;

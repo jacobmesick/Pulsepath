@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -141,6 +142,7 @@ std::vector<Sample> resample(const Contour& c, int count);
 Contour smoothThrough(const std::vector<Vec2>& pts, const std::vector<char>& corner, bool closed);
 
 enum class BoolOp { Union, Subtract, Intersect, Exclude };
+std::optional<Path> skiaBoolean(const Path& a, const Path& b, BoolOp op);  // nothing if Skia gives up
 Path booleanOp(const Path& a, const Path& b, BoolOp op);
 Path offsetPath(const Path& p, float amount, bool round);
 

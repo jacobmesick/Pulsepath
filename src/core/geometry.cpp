@@ -402,7 +402,9 @@ Path trim(const Path& p, float start, float end, float offset) {
   return out;
 }
 
-// --- booleans (Clipper2 works on polygons, so curves are finely flattened) ---
+// --- combining and growing shapes ---
+// Skia keeps true curves but gives up on some tangled input. Clipper2 never does,
+// at the price of turning curves into fine straight pieces, so it is the backup.
 namespace c2 = Clipper2Lib;
 static c2::PathsD toClipper(const Path& p) {
   c2::PathsD out;
@@ -424,6 +426,7 @@ static Path fromClipper(const c2::PathsD& p) {
   return out;
 }
 Path booleanOp(const Path& a, const Path& b, BoolOp op) {
+  if (auto p = skiaBoolean(a, b, op)) return *p;
   c2::ClipType t = op == BoolOp::Union       ? c2::ClipType::Union
                    : op == BoolOp::Subtract  ? c2::ClipType::Difference
                    : op == BoolOp::Intersect ? c2::ClipType::Intersection

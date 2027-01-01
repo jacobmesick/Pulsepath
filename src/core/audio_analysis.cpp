@@ -56,7 +56,8 @@ const AudioFrame& AudioAnalyzer::process(const float* x, int rate, float dt) {
     for (int i = 0; i < kFftSize; i++) w[i] = 0.5f - 0.5f * std::cos(6.2831853f * i / (kFftSize - 1));
     return w;
   }();
-  static thread_local std::vector<cpx> buf(kFftSize);
+  auto& buf = fft_;
+  buf.resize(kFftSize);
   float rms = 0;
   for (int i = 0; i < kFftSize; i++) {
     buf[i] = x[i] * window[i];
