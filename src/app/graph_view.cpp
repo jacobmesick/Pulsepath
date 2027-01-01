@@ -502,7 +502,7 @@ void drawGraph(App& a) {
   auto& io = ImGui::GetIO();
   Vec2 size = vv(ImGui::GetContentRegionAvail()), origin = vv(ImGui::GetCursorScreenPos());
   size = {std::max(16.f, size.x), std::max(16.f, size.y)};
-  a.graphFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
+  if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows)) a.graphFocused = true;  // menus and other panels leave it as it was
   auto* dl = ImGui::GetWindowDrawList();
   dl->PushClipRect(iv(origin), iv(origin + size), true);
   dl->AddRectFilled(iv(origin), iv(origin + size), IM_COL32(23, 23, 24, 255));
@@ -687,6 +687,12 @@ void drawGraph(App& a) {
   if (ui::smallButton("Add node", "Or press Tab, right-click, or drop a wire on empty space")) st.addFrom = {}, st.addAt = (size * 0.5f - a.graphPan) * (1 / u), ImGui::OpenPopup("addnode");
   ImGui::SameLine();
   if (ui::smallButton("Show all", "Zoom to see every node")) a.fitGraph = true;
+  ImGui::SameLine();
+  if (ui::smallButton("Select all", "Every node (Ctrl+A)")) a.graphFocused = true, a.selectAll();
+  ImGui::SameLine();
+  ImGui::BeginDisabled(a.selection.empty());
+  if (ui::smallButton("Deselect", "Ctrl+Shift+A, or Esc")) a.deselectAll();
+  ImGui::EndDisabled();
   dl->PopClipRect();
   ImGui::End();
 }

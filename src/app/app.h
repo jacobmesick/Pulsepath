@@ -3,6 +3,7 @@
 #include <set>
 #include <string>
 
+#include "core/arrange.h"
 #include "core/graph.h"
 #include "imgui.h"
 #include "io/audio_capture.h"
@@ -60,7 +61,9 @@ struct App {
   float graphZoom = 0.8f;
   bool fitGraph = true;
   int reveal = 0;  // a node made from the canvas that should be brought into view
-  bool graphFocused = false;
+  bool graphFocused = false;  // the nodes were used last, not the canvas
+  ArrangeOptions arrangeBy;
+  Arrange lastSpacing = Arrange::SpaceAcross;
 
   // document
   std::string file;
@@ -86,6 +89,9 @@ struct App {
   void deleteSelection();
   void duplicateSelection();
   void groupSelection();
+  void selectAll();  // in the canvas or the nodes, whichever was used last
+  void deselectAll();
+  void arrangeSelection(Arrange how);
   void ungroupSelection();
   void convertToPath();
   void finishPen(bool closed);
@@ -127,6 +133,7 @@ bool tintPicker(int& tint);
 
 void drawToolbar(App& a);
 void drawCanvas(App& a);
+void arrangeMenu(App& a);
 void drawOutputOnly(App& a);
 void drawGraph(App& a);
 void drawProperties(App& a);

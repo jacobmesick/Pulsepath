@@ -645,10 +645,149 @@ static void fit(App& a, Vec2 size, float margin) {
   a.pan = (size - Vec2{a.graph.width, a.graph.height} * a.zoom) * 0.5f;
 }
 
+void App::selectAll() {
+  const Node* n = graph.find(primary());
+  if (!graphFocused && tool == Tool::Node && n && n->def->type == "path") {  // every point of the path being edited
+    for (int c = 0; c < (int)n->path.size(); c++)
+      for (int i = 0; i < (int)n->path[c].pts.size(); i++) anchors.insert({c, i});
+    return;
+  }
+  selection.clear(), anchors.clear();
+  if (graphFocused) {
+    for (auto& k : graph.nodes) selection.insert(k->id);
+    return;
+  }
+  insideGroup = 0;
+  for (auto& it : graph.result()->items)
+    for (int id : picked(*this, it.source)) selection.insert(id);
+}
+void App::deselectAll() { selection.clear(), anchors.clear(), insideGroup = 0; }
+
+// The selected objects, with a closed group as one.
+static std::vector<std::set<int>> selectedUnits(const App& a) {
+  std::vector<std::set<int>> units;
+  std::set<int> seen;
+  for (int id : a.selection) {
+    Node* n = a.graph.find(id);
+    if (!n || n->def->category != "Objects" || seen.count(id)) continue;
+    std::set<int> u;
+    for (int k : picked(a, id))
+      if (Node* m = a.graph.find(k); m && m->def->category == "Objects") u.insert(k);
+    seen.insert(u.begin(), u.end());
+    units.push_back(u);
+  }
+  return units;
+}
+void App::arrangeSelection(Arrange how) {
+  auto units = selectedUnits(*this);
+  ArrangeOptions o = arrangeBy;
+  const bool spacing = how == Arrange::SpaceAcross || how == Arrange::SpaceDown;
+  if (spacing) lastSpacing = how;
+  if (units.empty()) return say("Select the shapes to line up first");
+  if (units.size() == 1) o.toCanvas = true, o.exact = false;  // nothing else to line up with
+  if (spacing && units.size() == 2 && !o.exact && !o.toCanvas) return say("Even gaps need three shapes. For two, switch to an exact gap.");
+  auto r = arrange(graph, units, how, o);
+  if (r.placed) touch();
+  if (!r.held) return;
+  std::string who = r.held == 1 ? "1 shape" : std::to_string(r.held) + " shapes";
+  if (!r.placed) say(who + " stayed: a wire sets the position. Disconnect X or Y to move it here.");
+  else if (spacing || o.toCanvas) say(who + " stayed: a wire sets the position.");
+  else say("A wire sets the position of " + who + ", so the rest lined up with it.");
+}
+
+struct ArrangeItem { Arrange how; const char *name, *tip; };
+static const ArrangeItem kArrange[] = {
+    {Arrange::Left, "Align left", "Align left edges"},         {Arrange::Center, "Align center", "Align centers across"},
+    {Arrange::Right, "Align right", "Align right edges"},      {Arrange::Top, "Align top", "Align top edges"},
+    {Arrange::Middle, "Align middle", "Align middles up and down"}, {Arrange::Bottom, "Align bottom", "Align bottom edges"},
+    {Arrange::SpaceAcross, "Space across", "Equal gaps from left to right"}, {Arrange::SpaceDown, "Space down", "Equal gaps from top to bottom"}};
+
+void arrangeMenu(App& a) {
+  if (!ImGui::BeginMenu("Align and space", !a.selection.empty())) return;
+  for (auto& k : kArrange) {
+    if (k.how == Arrange::SpaceAcross) ImGui::Separator();
+    if (ImGui::MenuItem(k.name)) a.arrangeSelection(k.how);
+  }
+  ImGui::Separator();
+  if (ImGui::MenuItem("To each other", nullptr, !a.arrangeBy.toCanvas)) a.arrangeBy.toCanvas = false;
+  if (ImGui::MenuItem("To the canvas", nullptr, a.arrangeBy.toCanvas)) a.arrangeBy.toCanvas = true;
+  ImGui::EndMenu();
+}
+
+static bool arrangeButton(const ArrangeItem& k) {
+  const float s = ImGui::GetFrameHeight();
+  ImGui::PushID(k.name);
+  ImVec2 p = ImGui::GetCursorScreenPos();
+  bool hit = ImGui::Button("##a", {s + px(2), s});
+  ui::tooltip(k.tip);
+  ImGui::PopID();
+  auto* dl = ImGui::GetWindowDrawList();
+  const ImU32 line = ImGui::GetColorU32(ui::kGold), bar = ImGui::GetColorU32(ui::kText);
+  const bool down = k.how == Arrange::Top || k.how == Arrange::Middle || k.how == Arrange::Bottom || k.how == Arrange::SpaceDown;
+  const float u = s / 16;
+  p.x += px(1);
+  // Drawn for the "across" kinds; the others swap x and y.
+  auto box = [&](float x0, float y0, float x1, float y1, ImU32 c) {
+    if (down) std::swap(x0, y0), std::swap(x1, y1);
+    dl->AddRectFilled({std::round(p.x + x0 * u), std::round(p.y + y0 * u)}, {std::round(p.x + x1 * u), std::round(p.y + y1 * u)}, c);
+  };
+  if (k.how == Arrange::SpaceAcross || k.how == Arrange::SpaceDown) {
+    box(3, 3, 4, 13, line), box(12, 3, 13, 13, line), box(6.5f, 5, 9.5f, 11, bar);
+    return hit;
+  }
+  const int side = (int)k.how % 3;  // start, middle, end
+  const float at = side == 0 ? 3.f : side == 1 ? 7.5f : 12.f;
+  for (auto [len, y] : {std::pair{9.f, 4.f}, {5.f, 9.f}}) {
+    float x = side == 0 ? 4.5f : side == 1 ? 8 - len / 2 : 11.5f - len;
+    box(x, y, x + len, y + 3, bar);
+  }
+  box(at, 2, at + 1, 14, line);
+  return hit;
+}
+
+// The row above the picture.
+static void arrangeBar(App& a) {
+  auto& style = ImGui::GetStyle();
+  const float right = ImGui::GetWindowPos().x + ImGui::GetWindowWidth() - px(6);
+  auto next = [&](float width, float space) {  // wraps in a narrow panel
+    ImGui::SameLine(0, space);
+    if (ImGui::GetCursorScreenPos().x + width > right) ImGui::NewLine(), ImGui::SetCursorPosX(px(8));
+  };
+  auto wide = [&](const char* t) { return ImGui::CalcTextSize(t).x + style.FramePadding.x * 2; };
+  const float s = ImGui::GetFrameHeight() + px(2), g = px(3), gap = px(12);
+  ImGui::SetCursorPos({px(8), ImGui::GetCursorPosY() + px(5)});
+  if (ui::smallButton("Select all", "Every shape (Ctrl+A)")) a.graphFocused = false, a.selectAll();
+  next(wide("Deselect"), g);
+  ImGui::BeginDisabled(a.selection.empty());
+  if (ui::smallButton("Deselect", "Ctrl+Shift+A, or Esc")) a.deselectAll();
+  ImGui::EndDisabled();
+  next(s * 6 + g * 7 + wide("To the canvas"), gap);
+  const bool any = !a.selection.empty();
+  if (ui::smallButton(a.arrangeBy.toCanvas ? "To the canvas###by" : "To each other###by", "What the shapes line up with. Click to switch.", a.arrangeBy.toCanvas)) a.arrangeBy.toCanvas = !a.arrangeBy.toCanvas;
+  for (auto& k : kArrange) {
+    if (k.how == Arrange::SpaceAcross) next(s * 2 + g * 2 + wide("Even gaps") + px(70), gap);
+    else ImGui::SameLine(0, k.how == Arrange::Top ? px(8) : g);
+    ImGui::BeginDisabled(!any);
+    if (arrangeButton(k)) a.arrangeSelection(k.how);
+    ImGui::EndDisabled();
+  }
+  ImGui::SameLine(0, g);
+  if (ui::smallButton(a.arrangeBy.exact ? "Gap###gap" : "Even gaps###gap", "Share the room evenly, or keep an exact gap. Click to switch.", a.arrangeBy.exact)) a.arrangeBy.exact = !a.arrangeBy.exact;
+  if (a.arrangeBy.exact) {
+    ImGui::SameLine(0, g);
+    ImGui::SetNextItemWidth(px(66));
+    if (ImGui::DragFloat("##px", &a.arrangeBy.gap, 1, -2000, 2000, "%.4g px") && selectedUnits(a).size() > 1) a.arrangeSelection(a.lastSpacing);
+  }
+  ImGui::SetCursorPosY(ImGui::GetCursorPosY() + px(1));
+}
+
 void drawCanvas(App& a) {
   ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
   ImGui::Begin("Canvas", nullptr, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
   ImGui::PopStyleVar();
+  if (ImGui::GetFrameCount() < 5) ImGui::SetWindowFocus(), a.graphFocused = false;  // keys start out meaning the canvas
+  if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows)) a.graphFocused = false;
+  arrangeBar(a);
   Vec2 size = vv(ImGui::GetContentRegionAvail()), origin = vv(ImGui::GetCursorScreenPos());
   size = {std::max(16.f, std::floor(size.x)), std::max(16.f, std::floor(size.y))};
   static Vec2 lastSize;
