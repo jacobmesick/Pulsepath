@@ -361,6 +361,41 @@ static void arranging() {
     if (it.source == bar) ring.add(bounds(it.path).min), ring.add(bounds(it.path).max);
   CHECK(r.placed == 1 && std::fabs(ring.min.x) < 1 && ring.size().x > 800);
 }
+static void bigScenes() {  // many nodes run on several threads and are found through an index
+  Graph one, many;
+  auto stroke = [](Graph& g, int out, int i) {
+    Node* s = g.add("star", {0, i * 50.f});
+    s->in[0].n = 100.f + i % 7;
+    Node* w = g.add("wave", {200, i * 50.f});
+    g.connect(s->id, 0, w->id, 0), g.connect(w->id, 0, out, i);
+    return w->id;
+  };
+  int a = one.add("layers")->id, b = many.add("layers")->id;
+  for (int i = 0; i < 7; i++) stroke(one, a, i);
+  std::vector<int> ids;
+  for (int i = 0; i < 400; i++) ids.push_back(stroke(many, b, i));
+  FrameContext f;
+  for (int k = 0; k < 50; k++) one.evaluate(f), many.evaluate(f);
+  auto &x = one.find(a)->out[0].s->items, &y = many.find(b)->out[0].s->items;
+  CHECK(x.size() == 7 && y.size() == 400);
+  bool same = true;
+  for (size_t i = 0; i < y.size(); i++) same &= bounds(x[i % 7].path).min.x == bounds(y[i].path).min.x && bounds(x[i % 7].path).max.y == bounds(y[i].path).max.y;
+  CHECK(same);
+  CHECK(many.linkInto(b, 399) && many.linkInto(b, 399)->from == ids[399] && !many.linkInto(b, 400) && many.wired(ids[3], 0) && !many.wired(b, 0));
+  Graph copy;
+  CHECK(copy.fromJson(many.toJson()));
+  many.remove(ids[3]);
+  CHECK(!many.find(ids[3]) && many.find(ids[4])->id == ids[4] && many.linkInto(b, 3)->from == ids[4] && !many.linkInto(b, 399));
+  many.evaluate(f), copy.evaluate(f);
+  CHECK(many.find(b)->out[0].s->items.size() == 399 && copy.find(b)->out[0].s->items.size() == 400);
+
+  // Items share an outline until one changes it.
+  Item p;
+  p.path = makeRect({0, 0}, 10, 10, 0);
+  Item q = p;
+  transform(q, Mat::translate(50, 0));
+  CHECK(bounds(p.path).max.x == 5 && bounds(q.path).max.x == 55);
+}
 static void wallpaper() {
   Graph g = starterScene();
   auto f = wallpaperFiles(g, "A \"quoted\" <name>", "ENGINE");
@@ -522,7 +557,7 @@ static void svg() {
 }
 
 int main() {
-  geometry(), direction(), trimming(), warping(), booleans(), audio(), beatDetection(), graphRules(), everyNodeSurvives(), saveAndLoad(), midiLearn(), decimals(), replay(), grouping(), arranging(), wallpaper(), palettes(), triggers(), svg();
+  geometry(), direction(), trimming(), warping(), booleans(), audio(), beatDetection(), graphRules(), everyNodeSurvives(), saveAndLoad(), midiLearn(), decimals(), replay(), grouping(), arranging(), bigScenes(), wallpaper(), palettes(), triggers(), svg();
   printf("%d node types. %d checks, %d failed\n", (int)nodeLibrary().size(), checks, failures);
   return failures != 0;
 }

@@ -89,8 +89,30 @@ GradientLine gradientLine(const Paint& p, const Rect& r);
 
 enum class Blend { Normal, Add, Screen, Multiply, Overlay, Difference, Exclusion, ColorDodge, Count };
 
+// A path that copies of an item share until one of them changes it, because most nodes pass
+// the outline on untouched and big scenes have a lot of outline.
+class SharedPath {
+ public:
+  SharedPath() = default;
+  SharedPath(Path p) : p_(std::make_shared<Path>(std::move(p))) {}
+  operator const Path&() const { return p_ ? *p_ : none(); }
+  const Path& get() const { return *this; }
+  Path& edit() {
+    if (!p_ || p_.use_count() > 1) p_ = std::make_shared<Path>(get());
+    return *p_;
+  }
+  bool empty() const { return get().empty(); }
+  auto begin() const { return get().begin(); }
+  auto end() const { return get().end(); }
+  std::shared_ptr<const Path> shared() const { return p_; }
+
+ private:
+  static const Path& none() { static const Path p; return p; }
+  std::shared_ptr<Path> p_;
+};
+
 struct Item {
-  Path path;             // in canvas coordinates, all transforms applied
+  SharedPath path;       // in canvas coordinates, all transforms applied
   Mat toCanvas;          // source node space -> canvas, for on-canvas editing
   int source = 0;        // node that made this item
   Paint fill, stroke;
@@ -153,6 +175,7 @@ template <class F> Path displace(const Path& p, int perContour, F&& fn) {
     auto s = resample(c, perContour);
     std::vector<Vec2> pts;
     std::vector<char> corner;
+    pts.reserve(s.size()), corner.reserve(s.size());
     for (auto& q : s) {
       pts.push_back(q.p + q.normal * fn(q.u, q.p));
       corner.push_back(q.corner);

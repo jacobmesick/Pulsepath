@@ -4,8 +4,12 @@
 #include <chrono>
 #include <map>
 #include <set>
+#include <tuple>
 
 #include "nlohmann/json.hpp"
+#ifndef __EMSCRIPTEN__
+#include "workers.h"
+#endif
 
 namespace pp {
 using json = nlohmann::json;
@@ -72,12 +76,49 @@ Node* Graph::add(const std::string& type, Vec2 pos) {
   n->state.assign(kSpectrumBands + 8, 0.f);
   for (auto& p : d->out) n->out.push_back(defaultFor(p));
   nodes.push_back(std::move(n));
+  index_.nodesOk = index_.linksOk = false;
   return nodes.back().get();
 }
 Node* Graph::find(int id) const {
-  for (auto& n : nodes)
-    if (n->id == id) return n.get();
-  return nullptr;
+  if (id <= 0) return nullptr;
+  auto& at = nodeIndex().node;
+  auto it = at.find(id);
+  return it == at.end() ? nullptr : nodes[it->second].get();
+}
+const Graph::Index& Graph::nodeIndex() const {
+  if (!index_.nodesOk || index_.node.size() != nodes.size()) {
+    index_.node.clear();
+    for (size_t i = 0; i < nodes.size(); i++) index_.node.emplace(nodes[i]->id, (int)i);
+    index_.nodesOk = true;
+  }
+  return index_;
+}
+const Graph::Index& Graph::linkIndex() const {
+  Index& x = index_;
+  if (x.linksOk && x.into.size() == links.size()) return x;
+  x.into.resize(links.size()), x.out.clear(), x.steps.clear(), x.sources.clear(), x.groups.clear();
+  for (size_t i = 0; i < links.size(); i++) x.into[i] = (int)i, x.out.push_back({links[i].from, links[i].fromPin});
+  std::sort(x.into.begin(), x.into.end(), [&](int a, int b) { return std::tie(links[a].to, links[a].toPin) < std::tie(links[b].to, links[b].toPin); });
+  std::sort(x.out.begin(), x.out.end());
+  auto& at = nodeIndex().node;
+  std::vector<int> depth(nodes.size());  // how many nodes come before it on its longest wire
+  for (Node* n : order()) {
+    Index::Step s{at.at(n->id), (int)x.sources.size(), 0};
+    auto l = std::lower_bound(x.into.begin(), x.into.end(), n->id, [&](int a, int id) { return links[a].to < id; });
+    for (; l != x.into.end() && links[*l].to == n->id; ++l)
+      if (auto src = at.find(links[*l].from); src != at.end()) x.sources.push_back({src->second, links[*l].fromPin, links[*l].toPin}), depth[s.node] = std::max(depth[s.node], depth[src->second] + 1);
+    s.last = (int)x.sources.size();
+    x.steps.push_back(s);
+  }
+  std::stable_sort(x.steps.begin(), x.steps.end(), [&](auto& a, auto& b) { return depth[a.node] < depth[b.node]; });
+  for (size_t i = 0; i < x.steps.size(); i++)
+    if (i + 1 == x.steps.size() || depth[x.steps[i].node] != depth[x.steps[i + 1].node]) x.groups.push_back((int)i + 1);
+  x.linksOk = true;
+  return x;
+}
+bool Graph::wired(int from, int pin) const {
+  auto& out = linkIndex().out;
+  return std::binary_search(out.begin(), out.end(), std::pair{from, pin});
 }
 Node* Graph::output() const {
   for (auto& n : nodes)
@@ -91,6 +132,7 @@ void Graph::remove(int id) {
   std::erase_if(links, [&](const Link& l) { return l.from == id || l.to == id; });
   std::erase_if(controls, [&](const Control& c) { return c.node == id; });
   std::erase_if(nodes, [&](auto& n) { return n->id == id; });
+  index_.nodesOk = index_.linksOk = false;
   for (auto& g : groups) std::erase_if(g.shown, [&](auto& s) { return s.first == id; });
   pruneGroups();
   learning = -1;
@@ -98,9 +140,9 @@ void Graph::remove(int id) {
     if (Node* n = find(t)) normalizeRepeats(*n);
 }
 const Link* Graph::linkInto(int to, int pin) const {
-  for (auto& l : links)
-    if (l.to == to && l.toPin == pin) return &l;
-  return nullptr;
+  auto& into = linkIndex().into;
+  auto it = std::lower_bound(into.begin(), into.end(), std::pair{to, pin}, [&](int a, std::pair<int, int> b) { return std::pair{links[a].to, links[a].toPin} < b; });
+  return it != into.end() && links[*it].to == to && links[*it].toPin == pin ? &links[*it] : nullptr;
 }
 bool Graph::canConnect(int from, int fp, int to, int tp) const {
   Node *a = find(from), *b = find(to);
@@ -123,6 +165,7 @@ bool Graph::canConnect(int from, int fp, int to, int tp) const {
 }
 // Keeps exactly one free slot at the end of a growing input list.
 void Graph::normalizeRepeats(Node& n) {
+  index_.linksOk = false;
   if (n.def->in.empty() || !n.def->in.back().repeats) return;
   int first = (int)n.def->in.size() - 1, next = first;
   std::vector<Link*> in;
@@ -137,11 +180,13 @@ bool Graph::connect(int from, int fp, int to, int tp) {
   if (!canConnect(from, fp, to, tp)) return false;
   std::erase_if(links, [&](const Link& l) { return l.to == to && l.toPin == tp; });
   links.push_back({from, fp, to, tp});
+  index_.linksOk = false;
   normalizeRepeats(*find(to));
   return true;
 }
 void Graph::disconnect(int to, int tp) {
   std::erase_if(links, [&](const Link& l) { return l.to == to && l.toPin == tp; });
+  index_.linksOk = false;
   if (Node* n = find(to)) normalizeRepeats(*n);
 }
 
@@ -265,18 +310,31 @@ std::vector<Node*> Graph::order() const {
 void Graph::evaluate(const FrameContext& f) {
   auto t0 = std::chrono::steady_clock::now();
   stepControls(f.dt);
-  std::multimap<int, const Link*> into;
-  for (auto& l : links) into.insert({l.to, &l});
-  for (Node* n : order()) {
+  const Index& x = linkIndex();
+  auto run = [&](int at) {
+    auto& step = x.steps[at];
+    Node* n = nodes[step.node].get();
     for (size_t i = 0; i < n->in.size(); i++) n->live[i] = n->in[i];
-    auto [a, b] = into.equal_range(n->id);
-    for (; a != b; ++a) {
-      const Link& l = *a->second;
-      if (Node* src = find(l.from)) n->live[l.toPin] = src->out[l.fromPin].as(n->pin(l.toPin).type);
+    for (int i = step.first; i < step.last; i++) {
+      auto& s = x.sources[i];
+      n->live[s.to] = nodes[s.node]->out[s.pin].as(n->pin(s.to).type);
     }
     for (auto& v : n->live)  // nodes never have to worry about broken numbers
       v.n = std::isfinite(v.n) ? std::clamp(v.n, -1e6f, 1e6f) : 0.f;
     n->def->eval(Eval{*n, f, palette});
+  };
+  int from = 0;
+  for (int to : x.groups) {
+#ifndef __EMSCRIPTEN__
+    // A node only writes to itself, so nodes that don't feed each other can run at the same time.
+    if (to - from >= 48) {
+      static Workers workers(std::clamp((int)std::thread::hardware_concurrency() / 2 - 1, 0, 6));
+      workers.each(to - from, [&](int i) { run(from + i); });
+      from = to;
+      continue;
+    }
+#endif
+    for (; from < to; from++) run(from);
   }
   // Buttons fire for a single frame.
   for (auto& n : nodes)
@@ -438,6 +496,7 @@ bool Graph::fromJson(const std::string& text, std::string* error) {
       Node* n = g.add(k.at("type").get<std::string>(), {k.at("pos").at(0), k.at("pos").at(1)});
       if (!n) continue;  // made by a newer version: skip it, keep the rest
       n->id = k.at("id");
+      g.index_.nodesOk = false;
       maxId = std::max(maxId, n->id);
       n->name = k.value("name", "");
       n->collapsed = k.value("collapsed", false);
