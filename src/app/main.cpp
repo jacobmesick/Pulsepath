@@ -30,10 +30,34 @@ static void fail(const char* text) {
   fprintf(stderr, "%s\n", text);
 }
 
+// Where the time of each frame goes: --timing prints it, leaving out the slow first frames.
+struct Timing {
+  const char* names[7] = {"animate", "send", "canvas", "nodes", "panels", "interface", "present"};
+  double sum[7] = {}, worst = 0, whole = 0, mark = 0, began = 0;
+  int frames = 0, seen = 0, kept = 0;
+  void begin() {
+    double now = glfwGetTime();
+    if (seen++ > 30) whole += now - began, worst = std::max(worst, now - began), frames++;
+    began = mark = now;
+  }
+  void lap(int i) {
+    double now = glfwGetTime();
+    if (seen > 31) sum[i] += now - mark;
+    mark = now;
+  }
+  void print() const {
+    if (!frames) return;
+    printf("%d frames, %.1f fps, average %.2f ms, slowest %.2f ms\n", frames, frames / whole, whole / frames * 1000, worst * 1000);
+    for (int i = 0; i < 7; i++) printf("  %-10s %7.2f ms\n", names[i], sum[i] / frames * 1000);
+    fflush(stdout);
+  }
+};
+
 // One step of everything that is not the interface: listen, animate, send the picture out.
 struct Engine {
   App& app;
   bool fixedStep;
+  Timing timing;
   double last = glfwGetTime();
   std::vector<float> samples = std::vector<float>(kFftSize);
 
@@ -54,29 +78,42 @@ struct Engine {
       app.graph.midiMessage(e.channel, e.number, e.value, e.note);
     }
     app.graph.evaluate(f);
+    timing.lap(0);
     app.sendPicture();
+    timing.lap(1);
   }
 };
 
 #ifdef _WIN32
 // Windows stops the main loop while a window is dragged or resized and while a file
 // dialog is open. This timer still fires then, so the live output never freezes on stage.
+// It is only for those moments: the main loop marks each round in `alive`. And it starts again
+// only after a step is done. Otherwise, in a scene where a step takes longer than the timer,
+// the next one would always be due already and the main loop would never get its turn back.
 static Engine* engine = nullptr;
-static void CALLBACK keepAlive(HWND, UINT, UINT_PTR, DWORD) {
-  if (engine && glfwGetTime() - engine->last > 0.025) engine->step();
+static double alive = 0;
+constexpr UINT kKeepAliveMs = 10;
+static void CALLBACK keepAlive(HWND window, UINT, UINT_PTR id, DWORD) {
+  double now = glfwGetTime();
+  if (!engine || now - alive < 0.1 || now - engine->last < 0.015) return;
+  KillTimer(window, id);
+  engine->step();
+  engine->timing.kept++;
+  SetTimer(window, id, kKeepAliveMs, keepAlive);
 }
 #endif
 
 int main(int argc, char** argv) {
   // Automation flags, used by the tests: --test-beat, --frames N, --shot file.png, --size WxH, --output, --empty, --no-spout, --layout N,
-  // --clip file.mp4 (runs 20 s, saves the last 15 and closes)
+  // --timing (how long each part of a frame takes), --clip file.mp4 (runs 20 s, saves the last 15 and closes)
   const char* shot = nullptr;
   int frames = 0, layout = 0, width = 1600, height = 900;
-  bool testBeat = false, output = false, empty = false, spout = true;
+  bool timing = false, testBeat = false, output = false, empty = false, spout = true;
   std::string openPath, pngPath, svgPath, clipPath, wallpaperPath;
   for (int i = 1; i < argc; i++) {
     auto next = [&] { return i + 1 < argc ? argv[++i] : ""; };
     if (!strcmp(argv[i], "--test-beat")) testBeat = true;
+    else if (!strcmp(argv[i], "--timing")) timing = true;
     else if (!strcmp(argv[i], "--output")) output = true;
     else if (!strcmp(argv[i], "--empty")) empty = true;
     else if (!strcmp(argv[i], "--no-spout")) spout = false;
@@ -153,7 +190,7 @@ int main(int argc, char** argv) {
     Engine eng{app, frames > 0};
 #ifdef _WIN32
     engine = &eng;
-    if (!frames) SetTimer(glfwGetWin32Window(window), 1, 10, keepAlive);
+    if (!frames) SetTimer(glfwGetWin32Window(window), 1, kKeepAliveMs, keepAlive);
 #endif
     bool wasOutput = false, f0 = true;
     int px_ = 0, py_ = 0, pw = width, ph = height, n = 0;
@@ -161,6 +198,10 @@ int main(int argc, char** argv) {
     while (!glfwWindowShouldClose(window) && (!frames || n++ < frames)) {
       bool first = f0;
       f0 = false;
+#ifdef _WIN32
+      alive = glfwGetTime();
+#endif
+      eng.timing.begin();
       glfwPollEvents();
       if (first) crashlog::note("first picture: animating and sending");
       eng.step();
@@ -180,11 +221,16 @@ int main(int argc, char** argv) {
         drawMenuBar(app);
         arrangePanels(app);
         drawToolbar(app);
+        eng.timing.lap(4);
         drawCanvas(app);
+        eng.timing.lap(2);
         drawPalette(app);
+        eng.timing.lap(4);
         drawGraph(app);
+        eng.timing.lap(3);
         drawProperties(app);
       }
+      eng.timing.lap(4);
       app.settleUndo(ImGui::IsMouseDown(0) || ImGui::IsAnyItemActive());
       if (app.outputOnly != wasOutput && !frames) {
         wasOutput = app.outputOnly;
@@ -216,7 +262,9 @@ int main(int argc, char** argv) {
       glfwGetFramebufferSize(window, &w, &h);
       ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
       if (shot && n == frames) saveWindowPng(shot, w, h);
+      eng.timing.lap(5);
       glfwSwapBuffers(window);
+      eng.timing.lap(6);
       if (first) crashlog::note("running");
       if (static std::string noted; !clipPath.empty() || noted.empty())
         if (std::string e = app.replay.encoder() + app.replay.error(); e != noted) crashlog::note("replay: %s", (noted = e).c_str());
@@ -232,6 +280,8 @@ int main(int argc, char** argv) {
     if (!pngPath.empty()) app.exportPng(pngPath);
     if (!svgPath.empty()) app.exportSvgFile(svgPath);
     if (!wallpaperPath.empty() && !app.exportWallpaper(wallpaperPath)) fprintf(stderr, "%s\n", app.status.c_str());
+    if (timing) eng.timing.print();
+    if (eng.timing.kept) crashlog::note("%d steps while Windows held the main loop", eng.timing.kept);
     if (frames) printf("evaluate %.2f ms, draw %.2f ms, %.0f fps\n", app.graph.evalMs, app.renderer.lastMs, ImGui::GetIO().Framerate);
 #ifdef _WIN32
     KillTimer(glfwGetWin32Window(window), 1);

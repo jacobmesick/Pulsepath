@@ -253,7 +253,11 @@ std::vector<NodeDef> build() {
        num("Start", 0, 0, 1), num("Smooth", 0.06f, 0, 0.5f, "s")},
       S, [](const Eval& e) {
         float level[kSpectrumBands];
-        for (int i = 0; i < kSpectrumBands; i++) level[i] = follow(e.state(i), e.f.audio.spectrum[i], 0.005f, e.num(5), e.f.dt);
+        const float up = smoothing(0.005f, e.f.dt), down = smoothing(e.num(5), e.f.dt);
+        for (int i = 0; i < kSpectrumBands; i++) {
+          float& s = e.state(i);
+          level[i] = s += (e.f.audio.spectrum[i] - s) * (e.f.audio.spectrum[i] > s ? up : down);
+        }
         auto at = [&](float u) {
           u = u - e.num(4);
           u -= std::floor(u);
@@ -296,7 +300,7 @@ std::vector<NodeDef> build() {
         Vec2 c = pivot(e, 3);
         each(e, [&](Item& it) {
           Path out;
-          for (auto& k : it.path) {
+          for (auto& k : it.path.edit()) {
             std::vector<Vec2> pts;
             std::vector<char> corner;
             for (auto& s : resample(k, e.integer(4))) {
@@ -407,6 +411,9 @@ std::vector<NodeDef> build() {
   add("layers", "Layers", "Layers", "Stacks shapes. The lowest input is drawn on top. A free slot is always added.",
       {growing(shape("Layer"))}, S, [](const Eval& e) {
         auto s = std::make_shared<Shape>();
+        size_t count = 0;
+        for (int i = 0; i < (int)e.node.live.size(); i++) count += e.shape(i).items.size();
+        s->items.reserve(std::min<size_t>(count, kMaxItems));
         for (int i = 0; i < (int)e.node.live.size(); i++)
           for (auto& it : e.shape(i).items)
             if ((int)s->items.size() < kMaxItems) s->items.push_back(it);

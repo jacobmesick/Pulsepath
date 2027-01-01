@@ -117,7 +117,7 @@ void transform(Path& p, const Mat& m) {
     }
 }
 void transform(Item& it, const Mat& m) {
-  transform(it.path, m);
+  transform(it.path.edit(), m);
   it.toCanvas = m * it.toCanvas;
   it.strokeWidth *= m.scale();
   it.glow *= m.scale();
@@ -147,9 +147,10 @@ Rect bounds(const Path& p) {
   for (auto& c : p) {
     for (auto& a : c.pts) r.add(a.p);
     for (int i = 0; i < c.segments(); i++) {
-      if (length(c.pts[i].out) + length(c.pts[(i + 1) % c.pts.size()].in) < 1e-4f) continue;
       Vec2 q[4];
       segment(c, i, q);
+      auto inside = [&](Vec2 v) { return v.x >= r.min.x && v.x <= r.max.x && v.y >= r.min.y && v.y <= r.max.y; };
+      if (inside(q[1]) && inside(q[2])) continue;  // a curve never leaves the box around its handles
       for (int k = 1; k < 12; k++) r.add(evalCubic(q[0], q[1], q[2], q[3], k / 12.f));
     }
   }
@@ -246,7 +247,9 @@ void reverse(Path& p) {
 // Cumulative length table: kLut samples per segment.
 static constexpr int kLut = 16;
 static std::vector<float> lengthTable(const Contour& c) {
-  std::vector<float> t{0};
+  std::vector<float> t;
+  t.reserve(c.segments() * kLut + 1);
+  t.push_back(0);
   for (int s = 0; s < c.segments(); s++) {
     Vec2 q[4];
     segment(c, s, q);
@@ -282,6 +285,7 @@ std::vector<Sample> resample(const Contour& c, int count) {
   int segs = c.segments();
   if (total < 1e-4f || segs == 0) return out;
   count = std::clamp(count, 2, 2000);
+  out.reserve(count + c.pts.size() + 1);
   auto tangentAt = [&](int s, float t) {
     Vec2 q[4];
     segment(c, s, q);
@@ -327,6 +331,7 @@ Contour smoothThrough(const std::vector<Vec2>& p, const std::vector<char>& corne
   Contour c;
   c.closed = closed;
   int n = (int)p.size();
+  c.pts.reserve(n);
   for (int i = 0; i < n; i++) {
     Vec2 prev = i ? p[i - 1] : closed ? p[n - 1] : p[0];
     Vec2 next = i + 1 < n ? p[i + 1] : closed ? p[0] : p[n - 1];

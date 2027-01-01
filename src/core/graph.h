@@ -5,6 +5,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "audio_analysis.h"
@@ -144,6 +145,7 @@ class Graph {
   bool connect(int from, int fromPin, int to, int toPin);
   void disconnect(int to, int toPin);
   const Link* linkInto(int to, int toPin) const;
+  bool wired(int from, int fromPin) const;  // whether any wire leaves this output
   bool canConnect(int from, int fromPin, int to, int toPin) const;
 
   // --- groups ---
@@ -179,6 +181,23 @@ class Graph {
   void stepControls(float dt);
   void pruneGroups();
   std::vector<Node*> order() const;
+
+  // Where everything is, so that big scenes don't search the lists for every pin of every
+  // frame. Holds positions, not pointers, so a copied or moved graph can keep it.
+  struct Index {
+    bool nodesOk = false, linksOk = false;
+    std::unordered_map<int, int> node;            // id -> position in nodes
+    std::vector<int> into;                        // positions in links, sorted by where they end
+    std::vector<std::pair<int, int>> out;         // (from, fromPin) of every link, sorted
+    struct Source { int node, pin, to; };
+    struct Step { int node, first, last; };       // what to evaluate, and its range in sources
+    std::vector<Step> steps;                      // in groups that don't depend on each other
+    std::vector<int> groups;                      // where each group of steps ends
+    std::vector<Source> sources;
+  };
+  mutable Index index_;
+  const Index& nodeIndex() const;
+  const Index& linkIndex() const;
 };
 
 Graph starterScene();

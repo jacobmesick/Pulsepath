@@ -2,7 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <map>
+#include <unordered_map>
 #include <utility>
 
 #include "app.h"
@@ -18,11 +18,14 @@ constexpr float kWidth = 210, kTitle = 27, kRow = 25;
 struct PinRef {
   int node = 0, pin = 0;
   bool out = false;
-  bool operator<(const PinRef& o) const { return std::tie(node, pin, out) < std::tie(o.node, o.pin, o.out); }
+  bool operator==(const PinRef&) const = default;
+};
+struct PinHash {
+  size_t operator()(const PinRef& p) const { return std::hash<uint64_t>()((uint64_t)(uint32_t)p.node << 32 | (uint32_t)p.pin << 1 | p.out); }
 };
 struct State {
-  std::map<PinRef, Vec2> pins;  // screen positions this frame
-  std::map<PinRef, ImRect> rows;  // the whole line of each pin, which also takes a dropped wire
+  std::unordered_map<PinRef, Vec2, PinHash> pins;  // screen positions this frame
+  std::unordered_map<PinRef, ImRect, PinHash> rows;  // the whole line of each pin, which also takes a dropped wire
   PinRef wire;                  // being dragged; node 0 means none
   bool marquee = false, moving = false, panning = false;
   Vec2 marqueeStart, addAt;
@@ -117,6 +120,8 @@ ImU32 categoryColor(const std::string& c) {
 float bend(Vec2 a, Vec2 b, float zoom) { return std::clamp(std::fabs(b.x - a.x) * 0.5f, px(25) * zoom, px(140) * zoom); }
 void bezier(ImDrawList* dl, Vec2 a, Vec2 b, ImU32 col, float w, float zoom) {
   float k = bend(a, b, zoom);
+  ImRect box(std::min(a.x, b.x - k) - w, std::min(a.y, b.y) - w, std::max(a.x + k, b.x) + w, std::max(a.y, b.y) + w);
+  if (!box.Overlaps({dl->GetClipRectMin(), dl->GetClipRectMax()})) return;
   dl->AddBezierCubic(iv(a), iv(a + Vec2{k, 0}), iv(b - Vec2{k, 0}), iv(b), col, w);
 }
 void pinMenu(App& a, Node& n, int i) {
@@ -270,8 +275,7 @@ struct Box {
   }
   void output(Node& n, int i, float y, const std::string& label) const {
     const Pin& q = n.def->out[i];
-    bool wired = false;
-    for (auto& l : a.graph.links) wired |= l.from == n.id && l.fromPin == i;
+    const bool wired = a.graph.wired(n.id, i);
     if (detail) {
       dl->PushClipRect({p.x + (q.type == Type::Shape ? 8 : 70) * u, p.y}, {p.x + w, p.y + h}, true);
       dl->AddText({p.x + w - 13 * u - ImGui::CalcTextSize(label.c_str()).x, middle(y, kRow)}, ui::kText, label.c_str());
@@ -441,6 +445,13 @@ static void drawNode(App& a, Node& n, ImDrawList* dl, Vec2 origin) {
   auto& io = ImGui::GetIO();
   Box b(a, dl, origin, rectOf(a, n));
   const float u = b.u;
+  if (!b.onScreen && !ImGui::IsAnyMouseDown() && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) {  // only its wires can show
+    float y = b.p.y + (kTitle + 3.f + kRow / 2) * u;
+    for (int i = 0; i < (int)n.out.size(); i++, y += kRow * u) st.pins[{n.id, i, true}] = {b.p.x + b.w, y};
+    for (int i = 0; i < (int)n.in.size(); i++)
+      if (inputShown(a, n, i)) st.pins[{n.id, i, false}] = {b.p.x, y}, y += kRow * u;
+    return;
+  }
   ImGui::PushID(n.id);
   b.back(categoryColor(n.def->category), a.selection.count(n.id), false);
   ImGui::PushFont(nullptr, std::max(4.f, ui::kFontSize * a.graphZoom));
