@@ -10,6 +10,7 @@ A vector drawing program for Windows that moves to music. You draw shapes on a c
 - **Properties panel**: select a node and click the circle beside a setting. Then click **Learn MIDI** and move a knob.
 - **Sound**: it follows your default speakers. The Audio menu has other sources and a test beat.
 - **Output only**: F11 shows just the picture, full screen. Esc returns.
+- **Live output**: PulsePath appears as a Spout source in Resolume, HeavyM and OBS (OBS needs its [Spout2 plugin](https://github.com/Off-World-Live/obs-spout2-plugin)). It sends the canvas at full size, without the interface. The Output menu turns it off or leaves the background out.
 - **Export**: File > Export SVG or PNG saves the current moment.
 
 ## Status
@@ -20,8 +21,9 @@ A vector drawing program for Windows that moves to music. You draw shapes on a c
 | Desktop audio, beat detection | Working |
 | Properties panel and MIDI Learn | Working, not yet tried with a physical controller |
 | SVG and PNG export | Working. Combine and Offset turn curves into fine straight segments |
-| Spout / NDI output | Next |
-| Replay buffer (15, 30, 45, 60 s) | Planned |
+| Spout output | Working. Checked on Windows with a software graphics driver, not yet with Resolume, OBS or HeavyM |
+| NDI output | Not planned unless another computer has to receive the picture |
+| Replay buffer (15, 30, 45, 60 s) | Next |
 | Wallpaper Engine export | Planned |
 
 ## Building
@@ -43,7 +45,7 @@ From Linux, for Windows (`clang`, `mingw-w64`, `ninja-build`):
 
 - `src/core`: shapes, node library (`nodes.cpp`), graph, audio analysis, SVG. No window or graphics card needed, so this is what the tests cover.
 - `src/app`: the interface. `renderer.cpp` is the only file that knows about Rive.
-- `src/io`: desktop audio and MIDI input.
+- `src/io`: desktop audio, MIDI input and Spout output.
 
 To add a node, add one entry to `src/core/nodes.cpp`. It appears in the menu, the graph, the panel, MIDI Learn and saved files with no other changes.
 

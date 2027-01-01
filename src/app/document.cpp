@@ -179,6 +179,16 @@ void saveWindowPng(const char* path, int w, int h) {
   for (size_t i = 3; i < b.size(); i += 4) b[i] = 255;
   writeFile(path, encodePng(b.data(), w, h));
 }
+void App::sendSpout() {
+  if (!spoutOn || !SpoutOutput::supported()) return spout.stop();
+  if (!spout.ready(frame.time)) return;
+  Renderer::View v;
+  v.width = (int)graph.width, v.height = (int)graph.height;
+  v.surround = {0, 0, 0, 0};
+  Color bg = spoutTransparent ? Color{0, 0, 0, 0} : graph.background();
+  unsigned tex = renderer.render(1, *graph.result(), bg, {graph.width, graph.height}, v);
+  spout.send(kAppName, tex, v.width, v.height, frame.time);
+}
 bool App::exportPng(const std::string& path) {
   Renderer::View v;
   v.width = (int)graph.width, v.height = (int)graph.height;
