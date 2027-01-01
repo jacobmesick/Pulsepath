@@ -296,6 +296,38 @@ void Graph::copyGroups(const std::map<int, int>& copies) {
   }
 }
 
+void Graph::absorb(const Graph& from, std::map<int, int>& ids, Vec2 shift) {
+  const std::map<int, int> kept = ids;
+  for (auto& n : from.nodes) {
+    if (ids.count(n->id)) continue;
+    Node* c = add(n->def->type, n->pos + shift);
+    c->in = n->in, c->path = n->path, c->points = n->points, c->seen = n->seen, c->art = n->art, c->name = n->name, c->collapsed = n->collapsed;
+    if (n->def->in.size() && n->def->in.back().repeats) c->in.resize(n->def->in.size());
+    c->live = c->in;
+    ids[n->id] = c->id;
+  }
+  auto wires = from.links;  // growing inputs fill up in this order
+  std::sort(wires.begin(), wires.end(), [](const Link& a, const Link& b) { return std::tie(a.to, a.toPin) < std::tie(b.to, b.toPin); });
+  for (auto& l : wires) {
+    if (kept.count(l.to)) continue;
+    Node* to = find(ids.at(l.to));
+    connect(ids.at(l.from), l.fromPin, to->id, to->pin(l.toPin).repeats ? (int)to->in.size() - 1 : l.toPin);
+  }
+  std::map<int, int> made;
+  const size_t before = groups.size();
+  for (Group g : from.groups) {
+    auto m = from.members(g.id);
+    if (std::any_of(m.begin(), m.end(), [&](int id) { return kept.count(id); })) continue;
+    const int id = nextId_++;
+    made[g.id] = id, g.id = id;
+    for (auto& s : g.shown) s.first = ids.at(s.first);
+    groups.push_back(g);
+  }
+  for (size_t i = before; i < groups.size(); i++) groups[i].parent = made.count(groups[i].parent) ? made[groups[i].parent] : 0;
+  for (auto& n : from.nodes)
+    if (!kept.count(n->id) && made.count(n->group)) find(ids[n->id])->group = made[n->group];
+}
+
 std::vector<Node*> Graph::order() const {
   std::map<int, int> waiting;
   std::multimap<int, int> feeds;
@@ -593,7 +625,7 @@ bool Graph::fromJson(const std::string& text, std::string* error) {
 }
 
 // --- building blocks the canvas tools use -------------------------------------
-static Node* place(Graph& g, const std::string& type, bool styled, Color fill, Color stroke, float sw) {
+int pictureLayers(Graph& g) {
   Node* out = g.output();
   if (!out) out = g.add("output", {900, 120});
   int outId = out->id;
@@ -611,6 +643,10 @@ static Node* place(Graph& g, const std::string& type, bool styled, Color fill, C
     layersId = g.add("layers", out->pos - Vec2{230, 0})->id;
     g.connect(layersId, 0, outId, 0);
   }
+  return layersId;
+}
+static Node* place(Graph& g, const std::string& type, bool styled, Color fill, Color stroke, float sw) {
+  const int layersId = pictureLayers(g);
   Node* layers = g.find(layersId);
   int slot = (int)layers->in.size() - 1;
   // Below everything already in the graph, so new nodes never overlap.

@@ -1,5 +1,6 @@
 // Lining objects up and spacing them out.
 #pragma once
+#include <optional>
 #include <set>
 #include <vector>
 #include "graph.h"
@@ -24,4 +25,8 @@ std::vector<Vec2> arrangeMoves(const std::vector<Rect>& boxes, Rect canvas, Arra
 // and at time zero. A shape that is jumping to the beat therefore lines up the same way every time.
 // An object whose own X or Y is wired can't be moved, so the others line up with it instead.
 ArrangeResult arrange(Graph& g, const std::vector<std::set<int>>& units, Arrange how, const ArrangeOptions& o);
+
+// Moves shapes on the canvas by changing their X and Y: by a distance, or until their middle is at `to`.
+// Returns how far they went.
+Vec2 moveShapes(Graph& g, const std::set<int>& ids, std::optional<Vec2> to, Vec2 by = {});
 }  // namespace pp

@@ -7,6 +7,7 @@
 #include <string>
 
 #include "core/arrange.h"
+#include "core/edit.h"
 #include "core/graph.h"
 #include "imgui.h"
 #include "io/audio_capture.h"
@@ -96,6 +97,16 @@ struct App {
 
   void deleteSelection();
   void duplicateSelection();
+  // The clipboard holds text, so copying works between scenes and between two open PulsePaths.
+  enum class PasteAs { Beside, InPlace, At };
+  std::string sceneId = newSceneId();
+  static std::string newSceneId();
+  std::string lastCopy;  // to put each further paste a bit further along
+  int pastes = 0;
+  bool copySelection();
+  void cutSelection();
+  void paste(PasteAs how = PasteAs::Beside, std::optional<Vec2> canvas = {}, std::optional<Vec2> nodes = {});
+  void combineSelection(Combine how);
   void groupSelection();
   void selectAll();  // in the canvas or the nodes, whichever was used last
   void deselectAll();
@@ -111,6 +122,7 @@ struct App {
   // Drawings from files. They are read in the background; the newest request wins.
   using Place = ArtPlace;
   void importArt(const std::string& path, Place where = {});
+  void importText(const std::string& name, const std::string& data, Place where = {});
   void chooseArt(Place where = {});  // asks for the file first
   void finishImport();               // called every frame
   bool importToPaths(int node);      // false if it isn't one
@@ -160,6 +172,7 @@ bool tintPicker(int& tint);
 void drawToolbar(App& a);
 void drawCanvas(App& a);
 void arrangeMenu(App& a);
+void combineMenu(App& a);  // the lines for combining the selection, inside an open menu
 void drawOutputOnly(App& a);
 void drawGraph(App& a);
 void drawProperties(App& a);

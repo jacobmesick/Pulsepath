@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <random>
 #include <sstream>
 
 #include "app.h"
@@ -171,22 +172,62 @@ void App::duplicateSelection() {
     if (chosen.count(a)) selection.insert(b);
   touch();
 }
+std::string App::newSceneId() {
+  std::random_device r;
+  return std::to_string(r()) + "-" + std::to_string(r());
+}
+bool App::copySelection() {
+  if (selection.empty()) return say(graphFocused ? "Select the nodes to copy first" : "Select the shapes to copy first"), false;
+  const std::string text = copyNodes(graph, selection, !graphFocused, sceneId);
+  if (text.empty()) return say("There is nothing here to copy"), false;
+  ImGui::SetClipboardText(text.c_str());
+  lastCopy = text, pastes = 1;
+  say(selection.size() == 1 ? "Copied " + graph.find(*selection.begin())->title() : "Copied " + std::to_string(selection.size()) + (graphFocused ? " nodes" : " shapes"));
+  return true;
+}
+void App::cutSelection() {
+  if (!copySelection()) return;
+  pastes = 0;  // the first one goes back to where it was
+  status.replace(0, 6, "Cut");  // not "Copied"
+  if (!graphFocused) selection = withHelpers(graph, selection);
+  deleteSelection();
+}
+void App::paste(PasteAs how, std::optional<Vec2> canvas, std::optional<Vec2> nodes) {
+  const char* held = ImGui::GetClipboardText();
+  const std::string text = held ? held : "";
+  if (const size_t at = text.find_first_not_of(" \t\r\n\xEF\xBB\xBF"); at != text.npos && text[at] == '<' && text.find("<svg") != text.npos)
+    return importText("Pasted drawing.svg", text, {0, canvas, nodes});  // copied in Illustrator, Inkscape or a browser
+  if (!isCopy(text)) return say("There is nothing from PulsePath to paste. Copy shapes, nodes or an SVG drawing first.");
+  if (text != lastCopy) lastCopy = text, pastes = 0;
+  const int step = how == PasteAs::Beside ? pastes++ : 0;
+  Pasted made = pasteNodes(graph, text, sceneId, nodes, 40.f * (float)step);
+  if (made.nodes.empty()) return say("That could not be pasted");
+  selection = made.picked.empty() ? made.nodes : made.picked;
+  anchors.clear(), insideGroup = 0;
+  if (made.whole) {
+    if (how == PasteAs::At && canvas) moveShapes(graph, selection, canvas);
+    else if (step) moveShapes(graph, selection, {}, Vec2{20.f, 20.f} * (float)step);
+  }
+  reveal = *selection.begin();
+  touch();
+  say("Pasted " + (selection.size() == 1 ? graph.find(*selection.begin())->title() : std::to_string(selection.size()) + (made.whole ? " shapes" : " nodes")));
+}
+void App::combineSelection(Combine how) {
+  auto top = combinable(graph, selection);
+  if (top.empty()) return say("Select two or more shapes to combine");
+  const bool again = top.size() == 1;
+  if (top.size() > 64) return say("That is more than 64 shapes. Combine some of them first.");
+  const int id = combineShapes(graph, selection, how);
+  if (!id) return;
+  if (graphFocused) select(id);
+  reveal = id, insideGroup = 0;
+  touch();
+  static const char* did[] = {"Joined", "Subtracted", "Subtracted", "Kept what overlaps", "Kept what does not overlap"};
+  say(std::string(again ? "Changed the combination." : did[(int)how] + std::string(".")) + " The shapes stay editable: double-click one to reach it.");
+}
 void App::groupSelection() {
   std::set<int> ids = selection;
-  if (!graphFocused) {  // shapes picked on the canvas bring along the nodes that serve only them
-    for (bool grew = true; grew;) {
-      grew = false;
-      for (auto& n : graph.nodes) {
-        if (ids.count(n->id) || n->def->type == "layers" || n->def->type == "output") continue;
-        int uses = 0, mine = 0, fed = 0;
-        for (auto& l : graph.links) {
-          if (l.from == n->id) uses++, mine += ids.count(l.to) > 0;
-          if (l.to == n->id && n->pin(l.toPin).type == Type::Shape) fed += ids.count(l.from) ? 1 : 1000;
-        }
-        if ((uses && uses == mine) || (fed > 0 && fed < 1000)) ids.insert(n->id), grew = true;
-      }
-    }
-  }
+  if (!graphFocused) ids = withHelpers(graph, ids);  // shapes picked on the canvas bring along the nodes that serve only them
   Group* g = graph.groupNodes(ids);
   if (!g) return say("Select the nodes or shapes to group first");
   g->name = "Group " + std::to_string(graph.groups.size());
@@ -247,7 +288,7 @@ std::string readFile(const std::string& path) {
 void App::newScene(bool starter) {
   graph = starter ? starterScene() : Graph();
   if (!starter) graph.add("output", {520, 120});
-  file.clear();
+  file.clear(), sceneId = newSceneId();
   selection.clear(), anchors.clear(), cancelPen();
   fitCanvas = fitGraph = true;
   resetHistory();
@@ -261,7 +302,7 @@ bool App::open(const std::string& path) {
     say("Could not open that file. " + err);
     return false;
   }
-  file = path;
+  file = path, sceneId = newSceneId();
   selection.clear(), anchors.clear(), cancelPen();
   fitCanvas = fitGraph = true;
   resetHistory();

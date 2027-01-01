@@ -32,6 +32,7 @@ struct State {
   Mat beforeLocal, beforeDown;
   Vec2 fixed;
   bool moved = false;
+  Vec2 menuAt;  // where the right-click menu was opened
   int creating = 0;
   struct Part { Node before; Mat toCanvas; };
   std::vector<Part> parts;  // several shapes being resized or turned together
@@ -51,6 +52,21 @@ bool setNum(App& a, Node& n, const char* name, float v) {
   a.touch();
   return true;
 }
+// The shapes inside combinations, found again once a frame.
+const std::vector<Ingredient>& inside(const App& a) {
+  static std::vector<Ingredient> parts;
+  static int frame = -1;
+  if (std::exchange(frame, ImGui::GetFrameCount()) != ImGui::GetFrameCount()) parts = ingredients(a.graph);
+  return parts;
+}
+std::set<int> combinedWith(const App& a, int id) {  // itself included; empty when it isn't combined
+  std::set<int> out;
+  for (auto& p : inside(a))
+    if (p.item.source == id)
+      for (auto& q : inside(a))
+        if (q.set == p.set) out.insert(q.item.source);
+  return out;
+}
 void overlayFor(App& a, int id, Overlay& o);
 Overlay overlayFor(App& a, int id) {
   Overlay o;
@@ -68,22 +84,23 @@ void overlayFor(App& a, int id, Overlay& o) {
     transform(o.box, o.own->toCanvas);
     o.boxed = true;
   }
+  auto at = [&](const Item& it) {
+    if (!o.own->toCanvas.invertible() || !it.toCanvas.invertible()) return;
+    o.toCanvas = it.toCanvas * o.own->toCanvas.inverse();
+    o.local = it.toCanvas;
+    o.valid = true;
+  };
   for (auto& it : a.graph.result()->items)
-    if (it.source == id) {  // the first copy stands for all of them
-      if (!o.own->toCanvas.invertible() || !it.toCanvas.invertible()) return;
-      o.toCanvas = it.toCanvas * o.own->toCanvas.inverse();
-      o.local = it.toCanvas;
-      o.valid = true;
-      break;
-    }
-  return;
+    if (it.source == id) return at(it);  // the first copy stands for all of them
+  for (auto& p : inside(a))
+    if (p.item.source == id) return at(p.item);
 }
 Rect localBounds(const Overlay& o) {
   Path p = o.look().path;
   transform(p, o.own->toCanvas.inverse());
   return bounds(p);
 }
-int hitItem(App& a, Vec2 q, float tolerance) {
+int hitShown(App& a, Vec2 q, float tolerance) {
   auto r = a.graph.result();
   for (size_t i = r->items.size(); i-- > 0;) {
     auto& it = r->items[i];
@@ -94,6 +111,19 @@ int hitItem(App& a, Vec2 q, float tolerance) {
     if (it.stroke.kind != Paint::None && nearestOnPath(it.path, q, c, s, t, d) && d < it.strokeWidth / 2 + tolerance) return it.source;
   }
   return 0;
+}
+int hitItem(App& a, Vec2 q, float tolerance) {
+  const int hit = hitShown(a, q, tolerance);
+  // Among combined shapes the smallest one wins, and those that cut can be found in their hole once the rest is selected.
+  int best = 0;
+  float size = 1e30f;
+  for (auto& p : inside(a)) {
+    if (!pointInside(p.item.path, q)) continue;
+    const auto set = combinedWith(a, p.item.source);
+    if (!set.count(hit) && std::none_of(set.begin(), set.end(), [&](int id) { return a.selection.count(id); })) continue;
+    if (const Vec2 s = bounds(p.item.path).size(); s.x * s.y < size) size = s.x * s.y, best = p.item.source;
+  }
+  return best ? best : hit;
 }
 constexpr ImU32 kEdge = IM_COL32(0, 0, 0, 150);  // around gold lines, so they also show on gold artwork
 void drawOutline(ImDrawList* dl, const Path& p, const Mat& m, ImU32 col, float w, bool edge = true) {
@@ -126,16 +156,24 @@ Rect boundsOn(const Overlay& o) {  // on the canvas
     }
   return r;
 }
-// What a click on a shape selects: the shape, or the whole closed group it belongs to.
+// What a click on a shape selects: the shape, or the whole closed group or combination it belongs to.
 std::set<int> picked(const App& a, int hit, int* group = nullptr) {
   Node* n = a.graph.find(hit);
   if (!n) return {};
+  if (group) *group = 0;
+  const std::set<int> with = combinedWith(a, hit);
+  const int set = with.size() > 1 ? -*with.begin() : 0;  // stands for the combination, as if it were a group
+  if (set && a.insideGroup == set) return {hit};
   int whole = 0;
   for (const Group* g = a.graph.findGroup(n->group); g; g = a.graph.findGroup(g->parent)) {
     if (g->id == a.insideGroup) break;
     if (!g->open) whole = g->id;
   }
   if (group) *group = whole;
+  if (!whole && set) {
+    if (group) *group = set;
+    return with;
+  }
   if (!whole) return {hit};
   auto m = a.graph.members(whole);
   return {m.begin(), m.end()};
@@ -403,7 +441,7 @@ static void interact(App& a, ImDrawList* dl, Vec2 origin, bool hovered) {
       }
       if (!took) {
         int hit = hitItem(a, m, 4 / a.zoom), group = 0;
-        if (Node* n = a.graph.find(hit); !n || !a.graph.isInside(n->group, a.insideGroup)) a.insideGroup = 0;
+        if (Node* n = a.graph.find(hit); !n || (a.insideGroup > 0 && !a.graph.isInside(n->group, a.insideGroup)) || (a.insideGroup < 0 && !combinedWith(a, hit).count(-a.insideGroup))) a.insideGroup = 0;
         std::set<int> pick = picked(a, hit, &group);
         if (dbl && group) {  // reach into the group, one level at a time
           a.insideGroup = group, reachedIn = true;
@@ -849,6 +887,81 @@ static bool arrangeButton(const ArrangeItem& k) {
   return hit;
 }
 
+static const struct { Combine how; const char *name, *tip; } kCombine[] = {
+    {Combine::Union, "Union", "Union: join the shapes into one"}, {Combine::FrontCuts, "Subtract", "Subtract: the shape in front cuts the one behind it. Click again to cut the other way round."},
+    {Combine::Intersect, "Intersect", "Intersect: keep only where they overlap"}, {Combine::Exclude, "Exclude", "Exclude: keep only where they do not overlap"}};
+static std::string shapeName(const App& a, int node) {  // after the object it starts with, not its last effect
+  const Node* n = a.graph.find(node);
+  for (int hop = 0; n && hop < 64 && n->def->category != "Objects"; hop++) {
+    const Link* l = n->in.empty() || n->pin(0).type != Type::Shape ? nullptr : a.graph.linkInto(n->id, 0);
+    if (!l) break;
+    n = a.graph.find(l->from);
+  }
+  return n ? n->title() : "";
+}
+void combineMenu(App& a) {
+  const auto top = combinable(a.graph, a.selection);
+  const bool two = top.size() == 2, any = !top.empty();
+  std::string back = two ? shapeName(a, top[0]) : "", front = two ? shapeName(a, top[1]) : "";
+  if (back == front) back = front = "";
+  auto item = [&](const std::string& text, const char* tip, Combine how) {
+    if (ImGui::MenuItem(text.c_str(), nullptr, false, any)) a.combineSelection(how);
+    ui::tooltip(tip);
+  };
+  item("Union", kCombine[0].tip, Combine::Union);
+  if (top.size() == 1) item("Subtract", "Choose it again to cut the other way round", Combine::FrontCuts);
+  else {
+    item(front.empty() ? "Subtract: front cuts back" : "Subtract: " + front + " cuts " + back, "The one behind stays and keeps its colors", Combine::FrontCuts);
+    item(front.empty() ? "Subtract: back cuts front" : "Subtract: " + back + " cuts " + front, "The one in front stays and keeps its colors", Combine::BackCuts);
+  }
+  item("Intersect", kCombine[2].tip, Combine::Intersect);
+  item("Exclude", kCombine[3].tip, Combine::Exclude);
+}
+static bool combineButton(int k) {
+  const float s = ImGui::GetFrameHeight(), u = s / 16;
+  ImGui::PushID(kCombine[k].name);
+  const ImVec2 p = ImGui::GetCursorScreenPos();
+  const bool hit = ImGui::Button("##c", {s + px(2), s});
+  ui::tooltip(kCombine[k].tip);
+  ImGui::PopID();
+  auto* dl = ImGui::GetWindowDrawList();
+  const ImU32 line = ImGui::GetColorU32(ui::kGold), fill = ImGui::GetColorU32(ui::kText);
+  auto box = [&](float x0, float y0, float x1, float y1, ImU32 c) { dl->AddRectFilled({std::round(p.x + px(1) + x0 * u), std::round(p.y + y0 * u)}, {std::round(p.x + px(1) + x1 * u), std::round(p.y + y1 * u)}, c); };
+  auto frame = [&](float x0, float y0, float x1, float y1) { box(x0, y0, x1, y0 + 1, line), box(x0, y1 - 1, x1, y1, line), box(x0, y0, x0 + 1, y1, line), box(x1 - 1, y0, x1, y1, line); };
+  // Two overlapping squares: what stays is filled.
+  if (k == 0) box(3, 3, 10, 10, fill), box(6, 6, 13, 13, fill);
+  if (k == 1) box(3, 3, 10, 6, fill), box(3, 6, 6, 10, fill), frame(6, 6, 13, 13);
+  if (k == 2) frame(3, 3, 10, 10), frame(6, 6, 13, 13), box(6, 6, 10, 10, fill);
+  if (k == 3) box(3, 3, 10, 6, fill), box(3, 6, 6, 10, fill), box(10, 6, 13, 13, fill), box(6, 10, 10, 13, fill);
+  return hit;
+}
+
+// Right-click on the picture with any tool but Edit points and Pen.
+static void shapeMenu(App& a) {
+  static Vec2 at;
+  if (!ImGui::BeginPopup("shapes")) return;
+  if (ImGui::IsWindowAppearing()) at = st.menuAt;
+  const bool any = !a.selection.empty();
+  if (ImGui::MenuItem("Cut", "Ctrl+X", false, any)) a.cutSelection();
+  if (ImGui::MenuItem("Copy", "Ctrl+C", false, any)) a.copySelection();
+  if (ImGui::MenuItem("Paste here")) a.paste(App::PasteAs::At, at);
+  if (ImGui::MenuItem("Paste in place", "Ctrl+Shift+V")) a.paste(App::PasteAs::InPlace);
+  if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, any)) a.duplicateSelection();
+  if (ImGui::MenuItem("Delete", "Del", false, any)) a.deleteSelection();
+  ImGui::Separator();
+  combineMenu(a);
+  ImGui::Separator();
+  arrangeMenu(a);
+  if (ImGui::MenuItem("Group", "Ctrl+G", false, any)) a.groupSelection();
+  if (ImGui::MenuItem("Ungroup", "Ctrl+Shift+G", false, a.graph.groupOf(a.selection) != 0)) a.ungroupSelection();
+  if (Node* n = a.graph.find(a.primary()); n && n->def->type == "path") {
+    if (ImGui::MenuItem("Edit points", "A")) a.setTool(Tool::Node);
+  } else if (ImGui::MenuItem("Convert to path", "Ctrl+Shift+C", false, n != nullptr)) a.convertToPath();
+  ImGui::Separator();
+  if (ImGui::MenuItem("Select all", "Ctrl+A")) a.graphFocused = false, a.selectAll();
+  ImGui::EndPopup();
+}
+
 // The row above the picture.
 static void arrangeBar(App& a) {
   auto& style = ImGui::GetStyle();
@@ -882,6 +995,13 @@ static void arrangeBar(App& a) {
     ImGui::SetNextItemWidth(px(66));
     if (ImGui::DragFloat("##px", &a.arrangeBy.gap, 1, -2000, 2000, "%.4g px") && selectedUnits(a).size() > 1) a.arrangeSelection(a.lastSpacing);
   }
+  next(s * 4 + g * 3, gap);
+  ImGui::BeginDisabled(a.selection.size() < 2 && !(a.primary() && combinedWith(a, a.primary()).size() > 1));
+  for (int k = 0; k < 4; k++) {
+    if (k) ImGui::SameLine(0, g);
+    if (combineButton(k)) a.graphFocused = false, a.combineSelection(kCombine[k].how);
+  }
+  ImGui::EndDisabled();
   ImGui::SetCursorPosY(ImGui::GetCursorPosY() + px(1));
 }
 
@@ -911,6 +1031,14 @@ void drawCanvas(App& a) {
   Vec2 c0 = origin + a.pan, c1 = c0 + Vec2{a.graph.width, a.graph.height} * a.zoom;
   dl->AddRect(iv(c0), iv(c1), IM_COL32(255, 255, 255, 40));
   interact(a, dl, origin, hovered);
+  if (hovered && ImGui::IsMouseClicked(1) && a.tool != Tool::Pen && (a.tool != Tool::Node || !a.editedPath())) {
+    st.menuAt = (vv(ImGui::GetIO().MousePos) - origin - a.pan) * (1 / a.zoom);
+    const int hit = hitItem(a, st.menuAt, 4 / a.zoom);
+    if (hit && !a.selection.count(hit)) a.selection = picked(a, hit);
+    a.graphFocused = false;
+    ImGui::SetWindowFocus(), ImGui::OpenPopup("shapes");
+  }
+  shapeMenu(a);
   if (a.zoom != z || length(a.pan - p) > 0) stayFitted = false;
   if (Vec2 q = a.droppedAt - origin; !a.dropped.empty() && q.x >= 0 && q.y >= 0 && q.x < size.x && q.y < size.y) {
     a.importArt(a.dropped[0], {0, (q - a.pan) * (1 / a.zoom), {}});

@@ -180,6 +180,10 @@ class Graph {
   // Copies groups whose nodes were all copied. `copies` maps old node to new.
   void copyGroups(const std::map<int, int>& copies);
 
+  // Brings in the nodes of another graph, with their wires and groups but without controls. Those already in
+  // `ids` (old to new) are wired to instead; the new ones are added to it.
+  void absorb(const Graph& from, std::map<int, int>& ids, Vec2 shift);
+
   // --- points of a path as nodes ---
   // One node for each point that has none yet, or one that moves them together. Returns the new nodes.
   std::vector<int> addPointNodes(int path, const std::set<std::pair<int, int>>& anchors, bool together);
@@ -233,6 +237,8 @@ class Graph {
 };
 
 Graph starterScene();
+// The Layers node that makes the picture, created together with the output if there is none.
+int pictureLayers(Graph& g);
 // Adds a shape node to the picture: wires it through a Style node into Layers
 // and the output, creating those if needed. Returns the shape node.
 Node* placeObject(Graph& g, const std::string& type, Color fill, Color stroke, float strokeWidth);

@@ -292,12 +292,17 @@ void drawMenuBar(App& a) {
     if (ImGui::MenuItem("Undo", "Ctrl+Z", false, !a.undo.empty())) a.doUndo();
     if (ImGui::MenuItem("Redo", "Ctrl+Y", false, !a.redo.empty())) a.doRedo();
     ImGui::Separator();
+    if (ImGui::MenuItem("Cut", "Ctrl+X", false, !a.selection.empty())) a.cutSelection();
+    if (ImGui::MenuItem("Copy", "Ctrl+C", false, !a.selection.empty())) a.copySelection();
+    if (ImGui::MenuItem("Paste", "Ctrl+V")) a.paste();
+    if (ImGui::MenuItem("Paste in place", "Ctrl+Shift+V")) a.paste(App::PasteAs::InPlace);
     if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, !a.selection.empty())) a.duplicateSelection();
     if (ImGui::MenuItem("Delete", "Del", false, !a.selection.empty())) a.deleteSelection();
     ImGui::Separator();
     if (ImGui::MenuItem("Select all", "Ctrl+A")) a.selectAll();
     if (ImGui::MenuItem("Deselect all", "Ctrl+Shift+A", false, !a.selection.empty())) a.deselectAll();
     ImGui::Separator();
+    if (ImGui::BeginMenu("Combine shapes", !combinable(a.graph, a.selection).empty())) combineMenu(a), ImGui::EndMenu();
     arrangeMenu(a);
     if (ImGui::MenuItem("Group", "Ctrl+G", false, !a.selection.empty())) a.groupSelection();
     if (ImGui::MenuItem("Ungroup", "Ctrl+Shift+G", false, a.graph.groupOf(a.selection) != 0)) a.ungroupSelection();
@@ -414,7 +419,9 @@ void handleShortcuts(App& a) {
     if (key(ImGuiKey_N)) request(a, Pending::New);
     if (key(ImGuiKey_O)) request(a, Pending::Open);
     if (key(ImGuiKey_S)) shift ? saveAs(a) : saveNow(a);
-    if (key(ImGuiKey_C) && shift) a.convertToPath();
+    if (key(ImGuiKey_C)) shift ? a.convertToPath() : (void)a.copySelection();
+    if (key(ImGuiKey_X)) a.cutSelection();
+    if (key(ImGuiKey_V)) a.paste(shift ? App::PasteAs::InPlace : App::PasteAs::Beside);
     if (key(ImGuiKey_0)) a.fitCanvas = true;
     for (int i = 0; i < (int)Layout::Count; i++)
       if (key((ImGuiKey)(ImGuiKey_1 + i))) a.wantLayout = (Layout)i;

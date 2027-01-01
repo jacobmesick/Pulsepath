@@ -4,6 +4,7 @@
 #include <cstring>
 
 #include "core/arrange.h"
+#include "core/edit.h"
 #include "core/artwork.h"
 #include "core/graph.h"
 #include "core/replay.h"
@@ -681,6 +682,87 @@ static void importingPdf() {
   straightBoolean(makeRect({0, 0}, 1e20f, 5, 0), makeRect({3, 3}, 1e7f, 1e30f, 0), BoolOp::Union);
 }
 
+static void copyAndCombine() {
+  Graph g;
+  FrameContext f;
+  const int a = placeObject(g, "rect", {1, 0, 0, 1}, {0, 0, 0, 0}, 2)->id, b = placeObject(g, "ellipse", {0, 0, 1, 1}, {0, 0, 0, 0}, 2)->id;
+  auto pin = [&](Graph& k, int n, const char* name) -> float& { return k.find(n)->in[k.find(n)->inputIndex(name)].n; };
+  const int lfo = g.add("lfo")->id;  // drives both
+  g.connect(lfo, 0, a, g.find(a)->inputIndex("Rotation")), g.connect(lfo, 0, b, g.find(b)->inputIndex("Rotation"));
+  g.expose(a, g.find(a)->inputIndex("X"))->midiNumber = 7;
+  g.evaluate(f);
+  const size_t nodes = g.nodes.size(), shows = g.result()->items.size();
+  CHECK(shows == 2);
+
+  // A shape brings its Style; the shared driver is wired again in the same scene, and copied into another one.
+  const std::string text = copyNodes(g, {a}, true, "one");
+  CHECK(isCopy(text) && !isCopy("{}") && !isCopy("hello") && copyNodes(g, {}, true, "one").empty());
+  auto made = pasteNodes(g, text, "one");
+  CHECK(made.nodes.size() == 2 && made.picked.size() == 1 && g.nodes.size() == nodes + 2 && g.controls.size() == 1 && g.controls[0].node == a);
+  g.evaluate(f);
+  CHECK(g.result()->items.size() == 3);
+  moveShapes(g, made.picked, Vec2{300, 200});
+  g.evaluate(f);
+  NEAR(bounds(g.result()->items[2].path).center().x, 300, 0.1), NEAR(bounds(g.result()->items[2].path).center().y, 200, 0.1);
+  for (int id : made.nodes) g.remove(id);
+  Graph other;
+  made = pasteNodes(other, text, "two");
+  other.evaluate(f);
+  CHECK(made.nodes.size() == 3 && other.controls.empty() && other.result()->items.size() == 1);
+  CHECK(pasteNodes(other, "{\"app\":\"Pulsepath\",\"copied\":3}", "two").nodes.empty());
+
+  // As nodes: only those, with the wires they had.
+  made = pasteNodes(g, copyNodes(g, {a}, false, "one"), "one", Vec2{5, 6});
+  CHECK(made.nodes.size() == 1 && g.linkInto(*made.nodes.begin(), g.find(a)->inputIndex("Rotation")) && g.find(*made.nodes.begin())->pos.x == 5);
+  g.remove(*made.nodes.begin());
+
+  // The one in front cuts the one behind, which keeps its colors and its place. Both can still be found.
+  g.disconnect(a, g.find(a)->inputIndex("Rotation")), g.disconnect(b, g.find(b)->inputIndex("Rotation"));
+  for (int n : {a, b}) pin(g, n, "X") = 500, pin(g, n, "Y") = 500, pin(g, n, "Width") = pin(g, n, "Height") = 200;
+  pin(g, b, "X") = 600;
+  const int third = placeObject(g, "rect", {0, 1, 0, 1}, {0, 0, 0, 0}, 2)->id;
+  pin(g, third, "X") = 1500;
+  g.evaluate(f);
+  const std::string before = g.toJson();
+  CHECK(combinable(g, {a}).empty() && combinable(g, {a, b}).size() == 2);
+  std::set<int> every;
+  for (auto& n : g.nodes) every.insert(n->id);
+  CHECK(combinable(g, every).size() == 3);
+  auto area = [&](size_t i = 0) { g.evaluate(f); return std::fabs(signedArea(g.result()->items.at(i).path)); };
+  const float half = kPi * 100 * 100 / 2;
+  const int mix = combineShapes(g, {a, b}, Combine::FrontCuts);
+  NEAR(area(), 40000 - half, 250);
+  CHECK(mix && g.result()->items.size() == 2 && g.result()->items[0].source == a && g.result()->items[0].fill.a.r == 1);
+  auto in = ingredients(g);
+  CHECK(in.size() == 2 && in[0].set == in[1].set);
+  for (auto& p : in) NEAR(bounds(p.item.path).center().x, p.item.source == a ? 500 : 600, 0.5);
+  // Asked again it cuts the other way round; another mode replaces it.
+  CHECK(combinable(g, {a, b}).size() == 1 && combineShapes(g, {a, b}, Combine::FrontCuts) == mix);
+  NEAR(area(), half, 250);
+  combineShapes(g, {a, b}, Combine::Union);
+  NEAR(area(), 40000 + half, 250);
+  // Both move together, and a combination can be combined further.
+  const float x = pin(g, a, "X");
+  moveShapes(g, {a, b}, {}, {50, 0});
+  NEAR(pin(g, a, "X"), x + 50, 0.1), NEAR(pin(g, b, "X"), 650, 0.1);
+  NEAR(area(), 40000 + half, 250);
+  pin(g, third, "X") = 550, pin(g, third, "Y") = 500, pin(g, third, "Width") = 50, pin(g, third, "Height") = 50;
+  g.evaluate(f);
+  CHECK(combineShapes(g, {a, b, third}, Combine::FrontCuts));
+  NEAR(area(), 40000 + half - 2500, 250);
+  CHECK(g.result()->items.size() == 1 && ingredients(g).size() == 3);
+  // Copied whole, with the nodes that combine them.
+  made = pasteNodes(g, copyNodes(g, {a, b, third}, true, "one"), "one");
+  CHECK(made.picked.size() == 3);
+  NEAR(area(1), 40000 + half - 2500, 250);
+
+  g.fromJson(before), g.evaluate(f);
+  combineShapes(g, {a, b}, Combine::BackCuts);
+  g.evaluate(f);
+  CHECK(g.result()->items.at(0).source == b && g.result()->items.size() == 2);
+  NEAR(area(), half, 250);
+}
+
 static void pointNodes() {
   Graph g;
   const int path = placeObject(g, "path", {1, 1, 1, 1}, {1, 1, 1, 1}, 2)->id;
@@ -752,7 +834,7 @@ static void pointNodes() {
 }
 
 int main() {
-  geometry(), direction(), trimming(), warping(), booleans(), audio(), beatDetection(), graphRules(), everyNodeSurvives(), openingScene(), saveAndLoad(), midiLearn(), decimals(), replay(), grouping(), arranging(), bigScenes(), wallpaper(), palettes(), triggers(), svg(), pathData(), importing(), importingPdf(), pointNodes();
+  geometry(), direction(), trimming(), warping(), booleans(), audio(), beatDetection(), graphRules(), everyNodeSurvives(), openingScene(), saveAndLoad(), midiLearn(), decimals(), replay(), grouping(), arranging(), bigScenes(), wallpaper(), palettes(), triggers(), svg(), pathData(), importing(), importingPdf(), copyAndCombine(), pointNodes();
   printf("%d node types. %d checks, %d failed\n", (int)nodeLibrary().size(), checks, failures);
   return failures != 0;
 }

@@ -174,10 +174,19 @@ const NodeDef* addMenu(App& a) {
     if (ImGui::MenuItem(d.label.c_str())) chosen = &d;
     ui::tooltip(d.help.c_str());
   };
+  if (!st.search[0] && !st.addFrom.node) {
+    if (ImGui::MenuItem("Paste", "Ctrl+V")) a.paste(App::PasteAs::At, {}, st.addAt), ImGui::CloseCurrentPopup();
+    ImGui::Separator();
+  }
+  auto found = [&](const NodeDef& d) {
+    for (const std::string& t : {d.label, d.category, std::string(d.type == "boolean" ? "boolean pathfinder union subtract intersect exclude weld trim merge cut" : "")})
+      if (ImStristr(t.c_str(), nullptr, st.search, nullptr)) return true;
+    return false;
+  };
   if (st.search[0]) {
     bool first = true;
     for (auto& d : nodeLibrary()) {
-      if (!fits(d) || (!ImStristr(d.label.c_str(), nullptr, st.search, nullptr) && !ImStristr(d.category.c_str(), nullptr, st.search, nullptr))) continue;
+      if (!fits(d) || !found(d)) continue;
       if (enter && first) chosen = &d;
       first = false;
       item(d);
@@ -361,8 +370,11 @@ bool groupMenu(App& a, int id) {
   bool kept = true;
   if (ImGui::MenuItem("Ungroup")) a.graph.ungroup(id), a.touch(), kept = false;
   ImGui::Separator();
+  a.graphFocused = true;
+  if (ImGui::MenuItem("Cut", "Ctrl+X")) a.cutSelection(), kept = false;
+  if (ImGui::MenuItem("Copy", "Ctrl+C")) a.copySelection();
   if (ImGui::MenuItem("Duplicate", "Ctrl+D")) a.duplicateSelection();
-  if (ImGui::MenuItem("Delete", "Del")) a.deleteSelection(), kept = false;
+  if (kept && ImGui::MenuItem("Delete", "Del")) a.deleteSelection(), kept = false;
   ImGui::PopFont();
   ImGui::EndPopup();
   return kept;
@@ -468,7 +480,12 @@ static void drawNode(App& a, Node& n, ImDrawList* dl, Vec2 origin) {
     if (!a.selection.count(n.id)) a.select(n.id);
     ImGui::PushFont(nullptr, ui::kFontSize);
     if (ImGui::MenuItem(n.collapsed ? "Show all settings" : "Collapse")) n.collapsed = !n.collapsed, a.touch();
+    a.graphFocused = true;
+    const bool cut = ImGui::MenuItem("Cut", "Ctrl+X");
+    if (ImGui::MenuItem("Copy", "Ctrl+C")) a.copySelection();
     if (ImGui::MenuItem("Duplicate", "Ctrl+D")) a.duplicateSelection();
+    if (n.def->type == "boolean" && ImGui::MenuItem("Swap A and B")) swapInputs(a.graph, n.id), a.touch();
+    if (ImGui::BeginMenu("Combine shapes", a.selection.size() > 1 && !combinable(a.graph, a.selection).empty())) combineMenu(a), ImGui::EndMenu();
     const int id = n.id;
     if (n.def->type == "import" && ImGui::MenuItem("Choose file...")) a.chooseArt({id, {}, {}});
     if (n.def->type == "import" && n.art && !n.art->parts.empty() && ImGui::MenuItem("Split into parts")) a.splitImport();
@@ -489,11 +506,11 @@ static void drawNode(App& a, Node& n, ImDrawList* dl, Vec2 origin) {
       ImGui::EndMenu();
     }
     ImGui::Separator();
-    bool gone = ImGui::MenuItem("Delete", "Del");
+    bool gone = ImGui::MenuItem("Delete", "Del") || cut;
     ImGui::PopFont();
     ImGui::EndPopup();
     if (gone) {
-      a.deleteSelection();  // `n` no longer exists
+      cut ? a.cutSelection() : a.deleteSelection();  // `n` no longer exists
       ImGui::PopFont();
       ImGui::PopID();
       return;

@@ -26,6 +26,7 @@ void App::chooseArt(Place where) {
   for (auto* e = kImportExtensions; *e; e++) all += (all.empty() ? "" : ";") + std::string(*e);
   if (auto f = askOpenFile("Drawings", all.c_str()); !f.empty()) importArt(f, where);
 }
+static void read(App& a, const std::string& name, std::function<std::string()> data, App::Place where);
 void App::importArt(const std::string& path, Place where) {
   const std::string e = extension(path);
   if (e == kSceneExtension) {
@@ -35,14 +36,19 @@ void App::importArt(const std::string& path, Place where) {
   bool known = false;
   for (auto* k = kImportExtensions; *k; k++) known |= e == *k;
   if (!known) return say("PulsePath can't import that kind of file.");
-  auto r = std::make_shared<Reading>();
+  read(*this, path.substr(path.find_last_of("/\\") + 1), [path] { return readFile(path); }, where);
+}
+void App::importText(const std::string& name, const std::string& data, Place where) {
+  read(*this, name, [data] { return data; }, where);
+}
+static void read(App& a, const std::string& name, std::function<std::string()> data, App::Place where) {
+  auto r = std::make_shared<App::Reading>();
   r->where = where;
-  reading = r;  // one that was still being read is forgotten
-  say("Reading the drawing...");
-  std::thread([r, path] {
-    const std::string name = path.substr(path.find_last_of("/\\") + 1);
+  a.reading = r;  // one that was still being read is forgotten
+  a.say("Reading the drawing...");
+  std::thread([r, name, data] {
     try {
-      r->result = importFile(name, readFile(path));
+      r->result = importFile(name, data());
     } catch (const std::exception&) {  // out of memory, most likely
       r->result.error = "This drawing could not be read.";
     }
