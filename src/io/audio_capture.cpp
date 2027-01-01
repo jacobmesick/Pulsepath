@@ -1,5 +1,7 @@
 #include "audio_capture.h"
 
+#include "core/replay.h"
+
 #include <atomic>
 #include <cmath>
 #include <cstring>
@@ -25,6 +27,7 @@ struct AudioCapture::Impl {
   float idle = 0;
   double testTime = 0;
   int rate = 48000;
+  AudioHistory* history = nullptr;
   void push(float v) {
     unsigned w = written.load(std::memory_order_relaxed);
     ring[w % kRing].store(v, std::memory_order_relaxed);
@@ -33,8 +36,9 @@ struct AudioCapture::Impl {
   static void onAudio(ma_device* dev, void*, const void* in, ma_uint32 frames) {
     auto* self = (Impl*)dev->pUserData;
     auto* x = (const float*)in;
-    if (x)
-      for (ma_uint32 i = 0; i < frames; i++) self->push((x[i * 2] + x[i * 2 + 1]) * 0.5f);
+    if (!x) return;
+    if (self->history) self->history->write(x, (int)frames, clockSeconds());
+    for (ma_uint32 i = 0; i < frames; i++) self->push((x[i * 2] + x[i * 2 + 1]) * 0.5f);
   }
 };
 
@@ -48,6 +52,7 @@ void AudioCapture::stop() {
   d->running = false;
 }
 int AudioCapture::sampleRate() const { return d->rate; }
+void AudioCapture::keepIn(AudioHistory* h) { d->history = h; }
 
 std::vector<AudioCapture::Source> AudioCapture::sources() {
   std::vector<Source> list{{Desktop, "Desktop audio (follows your default speakers)", -1}};
@@ -117,7 +122,13 @@ static float testSample(double t) {
 void AudioCapture::latest(float* out, float dt) {
   if (current_.kind == TestBeat) {
     int n = (int)std::lround(std::min(dt, 0.25f) * d->rate);
-    for (int i = 0; i < n; i++) d->push(testSample(d->testTime)), d->testTime += 1.0 / d->rate;
+    std::vector<float> stereo;
+    for (int i = 0; i < n; i++) {
+      float v = testSample(d->testTime);
+      d->push(v), d->testTime += 1.0 / d->rate;
+      stereo.push_back(v), stereo.push_back(v);
+    }
+    if (d->history && n) d->history->write(stereo.data(), n, clockSeconds());
   }
   unsigned w = d->written.load(std::memory_order_acquire);
   // Windows sends nothing at all while nothing plays, so an idle stream means silence.

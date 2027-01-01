@@ -71,6 +71,9 @@ if(WIN32)
   # Receives one picture the way Resolume or OBS would. Used to check the output.
   add_executable(spout_receive tests/spout_receive.cpp)
   target_link_libraries(spout_receive PRIVATE spout thirdparty)
+  # Plays a saved clip back the way a video player would, and checks picture, sound and timing.
+  add_executable(clip_check tests/clip_check.cpp)
+  target_link_libraries(clip_check PRIVATE pulsepath_core mfplat mfreadwrite mfuuid mf ole32 uuid)
 endif()
 
 file(GLOB app_src CONFIGURE_DEPENDS src/app/*.cpp src/app/*.h src/io/*.cpp src/io/*.h)
@@ -78,7 +81,7 @@ add_executable(PulsePath WIN32 ${app_src} "${FONT_HEADER}")
 target_include_directories(PulsePath PRIVATE src src/app "${CMAKE_BINARY_DIR}/gen")
 target_link_libraries(PulsePath PRIVATE pulsepath_core thirdparty)
 if(WIN32)
-  target_link_libraries(PulsePath PRIVATE spout)
+  target_link_libraries(PulsePath PRIVATE spout mfuuid strmiids ole32 uuid shell32)
 endif()
 if(MSVC)
   target_sources(PulsePath PRIVATE assets/app.manifest)

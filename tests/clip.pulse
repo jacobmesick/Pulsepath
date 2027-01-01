@@ -1,0 +1,155 @@
+{
+ "app": "Pulsepath",
+ "version": 1,
+ "canvas": [
+  640,
+  360
+ ],
+ "bpm": 120,
+ "nodes": [
+  {
+   "id": 1,
+   "type": "rect",
+   "pos": [
+    0,
+    0
+   ],
+   "values": {
+    "X": 160,
+    "Y": 180,
+    "Width": 320,
+    "Height": 360,
+    "Corner": 0
+   }
+  },
+  {
+   "id": 2,
+   "type": "style",
+   "pos": [
+    240,
+    0
+   ],
+   "values": {
+    "Fill": [
+     1,
+     0,
+     0,
+     1
+    ],
+    "Width": 0
+   }
+  },
+  {
+   "id": 3,
+   "type": "rect",
+   "pos": [
+    240,
+    300
+   ],
+   "values": {
+    "X": 480,
+    "Y": 180,
+    "Width": 320,
+    "Height": 360,
+    "Corner": 0
+   }
+  },
+  {
+   "id": 4,
+   "type": "style",
+   "pos": [
+    480,
+    300
+   ],
+   "values": {
+    "Width": 0
+   }
+  },
+  {
+   "id": 5,
+   "type": "audio",
+   "pos": [
+    0,
+    520
+   ],
+   "values": {
+    "Attack": 0,
+    "Release": 0.03
+   }
+  },
+  {
+   "id": 6,
+   "type": "color",
+   "pos": [
+    240,
+    520
+   ],
+   "values": {
+    "Saturation": 0
+   }
+  },
+  {
+   "id": 7,
+   "type": "layers",
+   "pos": [
+    720,
+    100
+   ],
+   "values": {}
+  },
+  {
+   "id": 8,
+   "type": "output",
+   "pos": [
+    960,
+    100
+   ],
+   "values": {}
+  }
+ ],
+ "wires": [
+  {
+   "from": 1,
+   "out": "Shape",
+   "to": 2,
+   "in": "Shape"
+  },
+  {
+   "from": 3,
+   "out": "Shape",
+   "to": 4,
+   "in": "Shape"
+  },
+  {
+   "from": 5,
+   "out": "Level",
+   "to": 6,
+   "in": "Brightness"
+  },
+  {
+   "from": 6,
+   "out": "Color",
+   "to": 4,
+   "in": "Fill"
+  },
+  {
+   "from": 2,
+   "out": "Shape",
+   "to": 7,
+   "in": "Layer"
+  },
+  {
+   "from": 4,
+   "out": "Shape",
+   "to": 7,
+   "in": "Layer"
+  },
+  {
+   "from": 7,
+   "out": "Shape",
+   "to": 8,
+   "in": "Shape"
+  }
+ ],
+ "panel": []
+}

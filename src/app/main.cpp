@@ -54,7 +54,7 @@ struct Engine {
       app.graph.midiMessage(e.channel, e.number, e.value, e.note);
     }
     app.graph.evaluate(f);
-    app.sendSpout();
+    app.sendPicture();
   }
 };
 
@@ -68,11 +68,12 @@ static void CALLBACK keepAlive(HWND, UINT, UINT_PTR, DWORD) {
 #endif
 
 int main(int argc, char** argv) {
-  // Automation flags, used by the tests: --test-beat, --frames N, --shot file.png, --size WxH, --output, --empty, --no-spout, --layout N
+  // Automation flags, used by the tests: --test-beat, --frames N, --shot file.png, --size WxH, --output, --empty, --no-spout, --layout N,
+  // --clip file.mp4 (runs 20 s, saves the last 15 and closes)
   const char* shot = nullptr;
   int frames = 0, layout = 0, width = 1600, height = 900;
   bool testBeat = false, output = false, empty = false, spout = true;
-  std::string openPath, pngPath, svgPath;
+  std::string openPath, pngPath, svgPath, clipPath;
   for (int i = 1; i < argc; i++) {
     auto next = [&] { return i + 1 < argc ? argv[++i] : ""; };
     if (!strcmp(argv[i], "--test-beat")) testBeat = true;
@@ -84,10 +85,11 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[i], "--shot")) shot = next();
     else if (!strcmp(argv[i], "--png")) pngPath = next();
     else if (!strcmp(argv[i], "--svg")) svgPath = next();
+    else if (!strcmp(argv[i], "--clip")) clipPath = next();
     else if (!strcmp(argv[i], "--size")) sscanf(next(), "%dx%d", &width, &height);
     else openPath = argv[i];
   }
-  crashlog::start(frames > 0);
+  crashlog::start(frames > 0 || !clipPath.empty());
   crashlog::note("%s, built " __DATE__, kAppName);
   glfwSetErrorCallback([](int, const char* m) { crashlog::note("GLFW: %s", m); });
   if (!glfwInit()) return fail("The window system could not start."), 1;
@@ -133,6 +135,8 @@ int main(int argc, char** argv) {
     if (!openPath.empty()) app.open(openPath);
     app.outputOnly = output;
     app.spoutOn = spout;
+    app.replay.on = !frames;
+    app.capture.keepIn(&app.replay.sound);
     if (layout > 0 && layout <= (int)Layout::Count) app.wantLayout = (Layout)(layout - 1);
     crashlog::note("looking for sound sources");
     app.sources = app.capture.sources();
@@ -213,6 +217,16 @@ int main(int argc, char** argv) {
       if (shot && n == frames) saveWindowPng(shot, w, h);
       glfwSwapBuffers(window);
       if (first) crashlog::note("running");
+      if (static std::string noted; !clipPath.empty() || noted.empty())
+        if (std::string e = app.replay.encoder() + app.replay.error(); e != noted) crashlog::note("replay: %s", (noted = e).c_str());
+      if (!clipPath.empty()) {
+        static bool asked = false;
+        if (!asked && app.frame.time > 20) asked = true, app.replay.save(15, clipPath);
+        if (asked && !app.replay.saving()) {
+          crashlog::note("%s", app.status.c_str());
+          break;
+        }
+      }
     }
     if (!pngPath.empty()) app.exportPng(pngPath);
     if (!svgPath.empty()) app.exportSvgFile(svgPath);

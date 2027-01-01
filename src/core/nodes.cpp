@@ -643,6 +643,10 @@ std::vector<NodeDef> build() {
       });
 
   // ---- Output -------------------------------------------------------------------------------
+  add("savereplay", "Save Replay", "Output", "Saves what just happened, with its sound, to your Videos folder. Learn a MIDI pad for Save, or wire a trigger into it.",
+      {button("Save"), choice("Length", {"15 s", "30 s", "45 s", "60 s"}, 1)}, {}, [](const Eval& e) {
+        if (rising(e.state(0), e.on(0))) e.state(1) = 15.f * (1 + std::clamp(e.integer(1), 0, 3));
+      });
   add("output", "Canvas Output", "Output", "What you see, and what gets exported.",
       {shape(), color("Background", {0.055f, 0.058f, 0.07f, 1})}, {}, [](const Eval&) {});
   return L;

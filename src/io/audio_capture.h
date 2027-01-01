@@ -26,6 +26,8 @@ class AudioCapture {
   // The newest kFftSize samples, mono. Goes silent when the stream stops.
   void latest(float* out, float dt);
   int sampleRate() const;
+  // Everything heard, in stereo, for the replay buffer. Set once, before start().
+  void keepIn(class AudioHistory* history);
 
  private:
   void stop();

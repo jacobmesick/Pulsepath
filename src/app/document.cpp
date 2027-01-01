@@ -10,6 +10,13 @@
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #define STBI_WRITE_NO_STDIO
 #include "stb_image_write.h"
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <shellapi.h>
+#endif
 
 namespace pp {
 namespace fs = std::filesystem;
@@ -185,15 +192,48 @@ void saveWindowPng(const char* path, int w, int h) {
   for (size_t i = 3; i < b.size(); i += 4) b[i] = 255;
   writeFile(path, encodePng(b.data(), w, h));
 }
-void App::sendSpout() {
-  if (!spoutOn || !SpoutOutput::supported()) return spout.stop();
-  if (!spout.ready(frame.time)) return;
+void App::sendPicture() {
+  const bool toSpout = spoutOn && SpoutOutput::supported() && spout.ready(frame.time);
+  if (!spoutOn) spout.stop();
+  const bool toReplay = replay.due(clockSeconds());
+  for (auto& n : graph.nodes)
+    if (n->def->type == "savereplay" && n->state[1] > 0) saveReplay(n->state[1]), n->state[1] = 0;
+  if (std::string m; replay.finished(m)) say(m);
+  if (!toReplay) replay.idle();
+  if (!toSpout && !toReplay) return;
   Renderer::View v;
   v.width = (int)graph.width, v.height = (int)graph.height;
   v.surround = {0, 0, 0, 0};
-  Color bg = spoutTransparent ? Color{0, 0, 0, 0} : graph.background();
+  Color bg = toSpout && spoutTransparent ? Color{0, 0, 0, 0} : graph.background();
   unsigned tex = renderer.render(1, *graph.result(), bg, {graph.width, graph.height}, v);
-  spout.send(kAppName, tex, v.width, v.height, frame.time);
+  if (toSpout) spout.send(kAppName, tex, v.width, v.height, frame.time);
+  if (toReplay) replay.picture(tex, graph.background(), v.width, v.height);
+}
+void App::saveReplay(double seconds) {
+  if (replay.saving()) return say("Still saving the last clip");
+  say("Saving the clip...");
+  replay.save(seconds);
+}
+void App::addReplayButton() {
+  Node* n = nullptr;
+  for (auto& k : graph.nodes)
+    if (k->def->type == "savereplay") n = k.get();
+  if (!n) {
+    Node* out = graph.output();
+    n = graph.add("savereplay", out ? out->pos + Vec2{0, 150} : Vec2{});
+  }
+  Control* c = graph.expose(n->id, 0);
+  c->label = "Save replay";
+  graph.learning = (int)(c - graph.controls.data());
+  select(n->id);
+  reveal = n->id;
+  touch();
+  say("Press a pad or button on your controller");
+}
+void App::openClips() {
+#ifdef _WIN32
+  ShellExecuteW(nullptr, L"open", utf8(Replay::folder()).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+#endif
 }
 bool App::exportPng(const std::string& path) {
   Renderer::View v;
