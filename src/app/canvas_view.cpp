@@ -785,6 +785,7 @@ void drawCanvas(App& a) {
   ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
   ImGui::Begin("Canvas", nullptr, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
   ImGui::PopStyleVar();
+  if (ImGui::GetFrameCount() < 5) ImGui::SetWindowFocus(), a.graphFocused = false;  // keys start out meaning the canvas
   if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows)) a.graphFocused = false;
   arrangeBar(a);
   Vec2 size = vv(ImGui::GetContentRegionAvail()), origin = vv(ImGui::GetCursorScreenPos());
