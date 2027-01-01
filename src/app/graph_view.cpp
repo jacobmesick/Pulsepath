@@ -126,7 +126,7 @@ void bezier(ImDrawList* dl, Vec2 a, Vec2 b, ImU32 col, float w, float zoom) {
 }
 void pinMenu(App& a, Node& n, int i) {
   const Pin& p = n.pin(i);
-  if (p.type == Type::Shape) return;
+  if (wireOnly(p.type)) return;
   if (!ImGui::BeginPopup("pinmenu", ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoSavedSettings)) return;
   ImGui::PushFont(nullptr, ui::kFontSize);
   bool on = a.graph.controlFor(n.id, i);
@@ -147,7 +147,7 @@ void pinMenu(App& a, Node& n, int i) {
     }
     ImGui::EndMenu();
   }
-  if (ImGui::MenuItem("Reset to default")) n.in[i] = p.type == Type::Color ? Value(p.color) : Value(p.def), a.touch();
+  if (!p.drawn && ImGui::MenuItem("Reset to default")) n.in[i] = p.type == Type::Color ? Value(p.color) : Value(p.def), a.touch();
   if (a.graph.linkInto(n.id, i) && ImGui::MenuItem("Disconnect wire")) a.graph.disconnect(n.id, i), a.touch();
   ImGui::PopFont();
   ImGui::EndPopup();
@@ -162,11 +162,12 @@ const NodeDef* addMenu(App& a) {
   ImGui::SetNextItemWidth(-1);
   bool enter = ImGui::InputTextWithHint("##s", "Find a node", st.search, sizeof st.search, ImGuiInputTextFlags_EnterReturnsTrue);
   auto fits = [&](const NodeDef& d) {
+    if (d.category == "Points") return false;  // these come from the canvas, where the points are
     Node* n = a.graph.find(st.addFrom.node);
     if (!n) return true;
     Type t = st.addFrom.out ? n->def->out[st.addFrom.pin].type : n->pin(st.addFrom.pin).type;
     for (auto& p : st.addFrom.out ? d.in : d.out)
-      if ((p.type == Type::Shape) == (t == Type::Shape)) return true;
+      if (p.type == t || (!wireOnly(p.type) && !wireOnly(t))) return true;
     return false;
   };
   auto item = [&](const NodeDef& d) {
@@ -277,10 +278,10 @@ struct Box {
     const Pin& q = n.def->out[i];
     const bool wired = a.graph.wired(n.id, i);
     if (detail) {
-      dl->PushClipRect({p.x + (q.type == Type::Shape ? 8 : 70) * u, p.y}, {p.x + w, p.y + h}, true);
+      dl->PushClipRect({p.x + (wireOnly(q.type) ? 8 : 70) * u, p.y}, {p.x + w, p.y + h}, true);
       dl->AddText({p.x + w - 13 * u - ImGui::CalcTextSize(label.c_str()).x, middle(y, kRow)}, ui::kText, label.c_str());
       dl->PopClipRect();
-      if (q.type != Type::Shape) meter(n, n.out[i], p.x + 12 * u, y, 56 * u);
+      if (!wireOnly(q.type)) meter(n, n.out[i], p.x + 12 * u, y, 56 * u);
     }
     pin({p.x + w, y + kRow * u / 2}, {n.id, i, true}, q.type, wired);
   }
@@ -295,10 +296,10 @@ struct Box {
       ImGui::InvisibleButton("row", {fx - p.x - 12 * u, kRow * u}, ImGuiButtonFlags_MouseButtonRight);
       ImGui::OpenPopupOnItemClick("pinmenu", ImGuiPopupFlags_MouseButtonRight);
       if (a.graph.controlFor(n.id, i)) dl->AddCircleFilled({p.x + w - 4.5f * u, y + kRow * u / 2}, 2.2f * u, ui::kLearn);
-      dl->PushClipRect(iv(p), {q.type == Type::Shape ? p.x + w : fx - 3 * u, p.y + h}, true);
-      dl->AddText({p.x + 13 * u, middle(y, kRow)}, l || q.type != Type::Shape ? ui::kText : ui::kDim, label.c_str());
+      dl->PushClipRect(iv(p), {wireOnly(q.type) ? p.x + w : fx - 3 * u, p.y + h}, true);
+      dl->AddText({p.x + 13 * u, middle(y, kRow)}, l || !wireOnly(q.type) ? ui::kText : ui::kDim, label.c_str());
       dl->PopClipRect();
-      if (q.type != Type::Shape) {
+      if (!wireOnly(q.type)) {
         if (l) meter(n, n.live[i], fx, y, fieldW - 2 * u);
         else {
           ImGui::SetCursorScreenPos({fx, y + (kRow * u - ImGui::GetFrameHeight()) / 2});
@@ -694,7 +695,7 @@ void drawGraph(App& a) {
       int pick = -1;  // prefer the same type, then anything that converts
       for (int pass = 0; pass < 2 && pick < 0; pass++)
         for (int i = 0; i < (int)pins.size() && pick < 0; i++)
-          if (pins[i].type == want || (pass && pins[i].type != Type::Shape && want != Type::Shape)) pick = i;
+          if (pins[i].type == want || (pass && !wireOnly(pins[i].type) && !wireOnly(want))) pick = i;
       if (pick >= 0) st.addFrom.out ? a.graph.connect(other->id, st.addFrom.pin, n->id, pick) : a.graph.connect(n->id, pick, other->id, st.addFrom.pin);
     }
     a.select(n->id);

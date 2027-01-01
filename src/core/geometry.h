@@ -53,6 +53,7 @@ Color lerp(Color a, Color b, float t);
 // A Bezier anchor. Handles are stored relative to the anchor position.
 struct Anchor {
   Vec2 p, in, out;
+  int id = 0;  // set once the point has a node, and then it never changes
 };
 struct Contour {
   std::vector<Anchor> pts;

@@ -22,6 +22,7 @@ Value Value::as(Type t) const {
   }
   if (t == Type::Number && type == Type::Color) return 0.2126f * c.r + 0.7152f * c.g + 0.0722f * c.b;
   if (t == Type::Shape) return ShapePtr{};
+  if (t == Type::Point) return std::shared_ptr<const PointMove>{};
   return 0.f;
 }
 
@@ -61,6 +62,7 @@ int Node::inputIndex(const std::string& s) const {
 static Value defaultFor(const Pin& p) {
   if (p.type == Type::Number) return p.def;
   if (p.type == Type::Color) return p.color;
+  if (p.type == Type::Point) return std::shared_ptr<const PointMove>{};
   return ShapePtr{};
 }
 
@@ -126,6 +128,9 @@ Node* Graph::output() const {
   return nullptr;
 }
 void Graph::remove(int id) {
+  if (Node* n = find(id); n && n->def->type == "path")  // its points go with it
+    for (Node* p : pointNodes(id))
+      if (pathOf(*p) == n) remove(p->id);
   std::vector<int> touched;
   for (auto& l : links)
     if (l.from == id) touched.push_back(l.to);
@@ -148,8 +153,8 @@ bool Graph::canConnect(int from, int fp, int to, int tp) const {
   Node *a = find(from), *b = find(to);
   if (!a || !b || a == b || fp < 0 || tp < 0 || fp >= (int)a->out.size() || tp >= (int)b->in.size())
     return false;
-  bool sa = a->def->out[fp].type == Type::Shape, sb = b->pin(tp).type == Type::Shape;
-  if (sa != sb) return false;  // numbers and colors convert, shapes do not
+  const Type ta = a->def->out[fp].type, tb = b->pin(tp).type;
+  if (ta != tb && (wireOnly(ta) || wireOnly(tb))) return false;  // numbers and colors convert, the rest does not
   // Would `from` end up depending on itself?
   std::vector<int> stack{to};
   std::set<int> seen;
@@ -310,6 +315,7 @@ std::vector<Node*> Graph::order() const {
 void Graph::evaluate(const FrameContext& f) {
   auto t0 = std::chrono::steady_clock::now();
   stepControls(f.dt);
+  syncPoints();
   const Index& x = linkIndex();
   auto run = [&](int at) {
     auto& step = x.steps[at];
@@ -360,11 +366,12 @@ Control* Graph::controlFor(int node, int pin) {
 Control* Graph::expose(int node, int pin) {
   if (Control* c = controlFor(node, pin)) return c;
   Node* n = find(node);
-  if (!n || pin < 0 || pin >= (int)n->in.size() || n->pin(pin).type == Type::Shape) return nullptr;
+  if (!n || pin < 0 || pin >= (int)n->in.size() || wireOnly(n->pin(pin).type)) return nullptr;
   Control c;
   c.node = node, c.pin = pin;
   c.label = n->title() + " " + n->pin(pin).name;
   c.min = n->pin(pin).min, c.max = n->pin(pin).max;
+  if (n->pin(pin).drawn) c.min = std::round(n->in[pin].n) - 200, c.max = c.min + 400;  // around where it is
   controls.push_back(c);
   return &controls.back();
 }
@@ -443,11 +450,15 @@ std::string Graph::toJson(bool withArt) const {
       json pj = json::array();
       for (auto& c : n->path) {
         json a = json::array();
-        for (auto& q : c.pts) a.push_back({q.p.x, q.p.y, q.in.x, q.in.y, q.out.x, q.out.y});
+        for (auto& q : c.pts) {
+          a.push_back({q.p.x, q.p.y, q.in.x, q.in.y, q.out.x, q.out.y});
+          if (q.id) a.back().push_back(q.id);
+        }
         pj.push_back({{"closed", c.closed}, {"anchors", a}});
       }
       k["path"] = pj;
     }
+    if (!n->points.empty()) k["points"] = n->points;
     if (n->art) {
       k["art"] = n->art->id;
       if (withArt && !j["art"].contains(n->art->id)) j["art"][n->art->id] = json::parse(writeArtwork(*n->art));
@@ -519,9 +530,10 @@ bool Graph::fromJson(const std::string& text, std::string* error) {
           Contour o;
           o.closed = c.at("closed");
           for (auto& q : c.at("anchors"))
-            o.pts.push_back({{q.at(0), q.at(1)}, {q.at(2), q.at(3)}, {q.at(4), q.at(5)}});
+            o.pts.push_back({{q.at(0), q.at(1)}, {q.at(2), q.at(3)}, {q.at(4), q.at(5)}, q.size() > 6 ? q.at(6).get<int>() : 0});
           n->path.push_back(o);
         }
+      if (k.contains("points") && n->def->category == "Points") n->points = k["points"].get<std::vector<int>>();
       if (k.contains("art")) {
         const std::string id = k["art"];
         n->art = art.count(id) ? art[id] : findArtwork(id);
@@ -557,6 +569,7 @@ bool Graph::fromJson(const std::string& text, std::string* error) {
       if (tp >= 0 && b->pin(tp).repeats) tp = (int)b->in.size() - 1;  // stored in order
       g.connect(a->id, fp, b->id, tp);
     }
+    for (auto& n : g.nodes) g.meetPoint(*n);
     for (auto& c : j.value("panel", json::array())) {
       Node* n = g.find(c.at("node"));
       if (!n) continue;

@@ -640,8 +640,78 @@ static void importing() {
   }
 }
 
+static void pointNodes() {
+  Graph g;
+  const int path = placeObject(g, "path", {1, 1, 1, 1}, {1, 1, 1, 1}, 2)->id;
+  auto P = [&]() -> Path& { return g.find(path)->path; };
+  P() = makeEllipse({500, 500}, 200, 200);
+  P().push_back(makeRect({900, 500}, 100, 100, 0)[0]);
+  FrameContext f;
+  auto drawn = [&](int c, int i) { g.evaluate(f); return g.find(path)->out[0].s->items[0].path.get()[c].pts[i]; };
+  auto made = g.addPointNodes(path, {{0, 1}, {1, 2}}, false);
+  CHECK(made.size() == 2 && g.find(made[0])->def->type == "curvepoint" && g.find(made[1])->def->type == "point");
+  CHECK(g.addPointNodes(path, {{0, 1}}, false).empty());  // one each is enough
+  auto pin = [&](int n, const char* name) -> float& { return g.find(n)->in[g.find(n)->inputIndex(name)].n; };
+  const Vec2 was = P()[0].pts[1].p, in = P()[0].pts[1].in;
+  NEAR(pin(made[0], "X"), was.x, 1e-3);
+  NEAR(drawn(0, 1).p.x, was.x, 1e-3);
+
+  // Typing a number moves the drawn point; moving the drawn point changes the number.
+  pin(made[0], "X") = was.x + 40;
+  NEAR(drawn(0, 1).p.x, was.x + 40, 1e-3), NEAR(P()[0].pts[1].p.x, was.x + 40, 1e-3), NEAR(length(drawn(0, 1).in - in), 0, 1e-3);
+  P()[0].pts[1].p.x = was.x;
+  NEAR(drawn(0, 1).p.x, was.x, 1e-3), NEAR(pin(made[0], "X"), was.x, 1e-3);
+
+  // A wire moves it without changing the drawing, and a smooth point stays smooth.
+  const int lfo = g.add("number") ? g.nodes.back()->id : 0;
+  CHECK(lfo);
+  g.find(lfo)->in[0].n = 60;
+  CHECK(g.connect(lfo, 0, made[0], g.find(made[0])->inputIndex("Move Y")));
+  NEAR(drawn(0, 1).p.y, was.y + 60, 1e-3), NEAR(P()[0].pts[1].p.y, was.y, 1e-3);
+  pin(made[0], "Handle 1 X") = -70, pin(made[0], "Handle 1 Y") = 10;
+  Anchor q = drawn(0, 1);
+  NEAR(dot(normalize(q.in), normalize(q.out)), -1, 1e-3), NEAR(q.in.x, -70, 1e-3);
+  CHECK(!g.connect(made[0], 0, lfo, 0) && !g.connect(lfo, 0, path, 4));  // points only go into paths
+
+  // Several together spread around their own middle.
+  auto all = g.addPointNodes(path, {{1, 0}, {1, 1}, {1, 2}, {1, 3}}, true);
+  CHECK(all.size() == 1);
+  pin(all[0], "Spread") = 2;
+  NEAR(drawn(1, 0).p.x, 800, 1e-2);
+  pin(all[0], "Spread") = 1;
+
+  // MIDI on a point.
+  g.learning = (int)(g.expose(made[0], 0) - g.controls.data());
+  g.midiMessage(0, 7, 1, false);
+  for (int i = 0; i < 60; i++) g.evaluate(f);
+  NEAR(drawn(0, 1).p.x, std::round(was.x) + 200, 0.5);
+  g.expose(made[1], 0);
+
+  // Deleting a point takes its node, its wires and its control. Others keep theirs, and undo restores it.
+  const std::string before = g.toJson();
+  const size_t nodes = g.nodes.size(), wires = g.links.size();
+  P()[0].pts.erase(P()[0].pts.begin() + 1);
+  CHECK(g.forgetLostPoints() == 1 && !g.find(made[0]) && g.find(made[1]) && g.find(lfo));
+  CHECK(g.nodes.size() == nodes - 1 && g.links.size() == wires - 2 && g.controls.size() == 1 && g.controls[0].node == made[1]);
+  P()[1].pts.erase(P()[1].pts.begin());  // the other node still means the same point
+  CHECK(g.forgetLostPoints() == 0 && g.find(all[0])->points.size() == 3);
+  pin(made[1], "Y") = 777;
+  NEAR(drawn(1, 1).p.y, 777, 1e-3);
+  CHECK(g.fromJson(before, nullptr) && g.nodes.size() == nodes && g.links.size() == wires && g.controls.size() == 2);
+  NEAR(drawn(0, 1).p.x, std::round(was.x) + 200, 0.5);
+  pin(made[0], "X") = 321;  // straight after loading too
+  NEAR(drawn(0, 1).p.x, 321, 1e-3);
+
+  // A sharp point that becomes a curve gets handle settings.
+  P()[1].pts[2].in = {-20, 0}, P()[1].pts[2].out = {20, 0};
+  g.evaluate(f);
+  CHECK(g.find(made[1])->def->type == "curvepoint"), NEAR(pin(made[1], "Handle 2 X"), 20, 1e-3);
+  g.remove(path);
+  CHECK(!g.find(made[0]) && !g.find(made[1]) && !g.find(all[0]) && g.find(lfo));
+}
+
 int main() {
-  geometry(), direction(), trimming(), warping(), booleans(), audio(), beatDetection(), graphRules(), everyNodeSurvives(), openingScene(), saveAndLoad(), midiLearn(), decimals(), replay(), grouping(), arranging(), bigScenes(), wallpaper(), palettes(), triggers(), svg(), pathData(), importing();
+  geometry(), direction(), trimming(), warping(), booleans(), audio(), beatDetection(), graphRules(), everyNodeSurvives(), openingScene(), saveAndLoad(), midiLearn(), decimals(), replay(), grouping(), arranging(), bigScenes(), wallpaper(), palettes(), triggers(), svg(), pathData(), importing(), pointNodes();
   printf("%d node types. %d checks, %d failed\n", (int)nodeLibrary().size(), checks, failures);
   return failures != 0;
 }

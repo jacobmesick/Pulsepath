@@ -82,13 +82,75 @@ void App::deleteSelection() {
   anchors.clear();
   touch();
 }
+Node* App::editedPath() const {
+  Node* n = graph.find(primary());
+  if (n && !n->points.empty()) n = graph.pathOf(*n);  // a point's node was picked
+  return n && n->def->type == "path" ? n : nullptr;
+}
+void App::pointsToNodes(bool together) {
+  Node* n = editedPath();
+  if (!n || anchors.empty()) return;
+  if (!together && anchors.size() > 60) return say("That would make " + std::to_string(anchors.size()) + " nodes. Pick up to 60 points, or add them as one node.");
+  const int path = n->id, was = (int)graph.pointNodes(path).size();
+  auto made = graph.addPointNodes(path, anchors, together);
+  if (made.empty()) return say(anchors.size() == 1 ? "This point has a node already" : "These points have nodes already");
+  if (made.size() > 4) {  // keeps a long column tidy
+    if (Group* g = graph.groupNodes({made.begin(), made.end()})) g->name = "Points of " + graph.find(path)->title(), g->open = true;
+  }
+  select(made.size() == 1 ? made[0] : path);  // either way the points stay in view and selected
+  reveal = made[0];
+  touch();
+  const int added = (int)graph.pointNodes(path).size() - was;
+  say(together ? "Added one node that moves " + std::to_string(anchors.size()) + " points together" : added == 1 ? "Added a node for this point" : "Added " + std::to_string(added) + " nodes, one for each point");
+}
+void App::deletePoints() {
+  Node* n = editedPath();
+  if (!n || anchors.empty()) return;
+  Path& p = n->path;
+  for (auto it = anchors.rbegin(); it != anchors.rend(); ++it)
+    if (it->first < (int)p.size() && it->second < (int)p[it->first].pts.size()) p[it->first].pts.erase(p[it->first].pts.begin() + it->second);
+  std::erase_if(p, [](auto& c) { return c.pts.size() < 2; });
+  anchors.clear();
+  if (p.empty()) {
+    select(n->id);
+    return deleteSelection();
+  }
+  const int id = n->id, controls = (int)graph.controls.size(), gone = graph.forgetLostPoints();
+  if (gone) {
+    if (!graph.find(primary())) select(id);
+    const int knobs = controls - (int)graph.controls.size();
+    say("Deleted " + std::string(gone == 1 ? "the point's node" : std::to_string(gone) + " point nodes") + (knobs ? " and " + std::to_string(knobs) + (knobs == 1 ? " control" : " controls") : "") + " too. Ctrl+Z brings everything back.");
+  }
+  touch();
+}
+void App::smoothPoints(bool smooth) {
+  Node* n = editedPath();
+  if (!n) return;
+  for (auto [c, i] : anchors) {
+    if (c >= (int)n->path.size() || i >= (int)n->path[c].pts.size()) continue;
+    auto& k = n->path[c].pts;
+    Anchor& q = k[i];
+    if (!smooth) {
+      q.in = q.out = {};
+      continue;
+    }
+    const int count = (int)k.size();
+    Vec2 prev = k[(i + count - 1) % count].p, next = k[(i + 1) % count].p, d = normalize(next - prev);
+    q.in = d * (-length(prev - q.p) / 3), q.out = d * (length(next - q.p) / 3);
+  }
+  touch();
+}
 void App::duplicateSelection() {
   std::map<int, int> copy;
+  const std::set<int> chosen = selection;
+  for (int id : chosen)
+    if (Node* n = graph.find(id); n && n->def->type == "path")
+      for (Node* p : graph.pointNodes(id)) selection.insert(p->id);  // the copy gets its own
   for (int id : selection) {
     Node* n = graph.find(id);
     if (!n || n->def->type == "output") continue;
     Node* c = graph.add(n->def->type, n->pos + Vec2{40, 40});
-    c->in = n->in, c->path = n->path, c->art = n->art, c->name = n->name, c->collapsed = n->collapsed;
+    c->in = n->in, c->path = n->path, c->points = n->points, c->seen = n->seen, c->art = n->art, c->name = n->name, c->collapsed = n->collapsed;
     if (n->def->in.size() && n->def->in.back().repeats) c->in.resize(n->def->in.size());
     c->live = c->in;
     copy[id] = c->id;
@@ -105,7 +167,8 @@ void App::duplicateSelection() {
     if (copy.count(l.from) && !copy.count(l.to))
       if (Node* t = graph.find(l.to); t->def->type == "layers") graph.connect(copy[l.from], l.fromPin, t->id, (int)t->in.size() - 1);
   selection.clear();
-  for (auto& [a, b] : copy) selection.insert(b);
+  for (auto& [a, b] : copy)
+    if (chosen.count(a)) selection.insert(b);
   touch();
 }
 void App::groupSelection() {

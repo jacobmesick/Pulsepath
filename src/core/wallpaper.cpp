@@ -41,7 +41,7 @@ std::map<std::string, std::string> wallpaperFiles(const Graph& g, const std::str
     if (!n || c.pin >= (int)n->in.size() || g.linkInto(c.node, c.pin)) continue;
     const Pin& p = n->pin(c.pin);
     const Value& v = n->in[c.pin];
-    if (p.type == Type::Shape || p.kind == Pin::Button) continue;
+    if (wireOnly(p.type) || p.kind == Pin::Button) continue;
     json q{{"order", order++}, {"text", c.label.empty() ? n->title() + " " + p.name : c.label}};
     if (p.type == Type::Color) {
       q["type"] = "color", q["value"] = colorText(v.c);

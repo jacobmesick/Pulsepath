@@ -139,7 +139,7 @@ static void inspector(App& a) {
   float full = ImGui::GetContentRegionAvail().x, h = ImGui::GetFrameHeight(), labelW = std::min(px(110), full * 0.38f);
   for (int i = 0; i < (int)n->in.size(); i++) {
     const Pin& p = n->pin(i);
-    if (p.type == Type::Shape) continue;
+    if (wireOnly(p.type)) continue;
     ImGui::PushID(i);
     bool wired = g.linkInto(n->id, i), on = g.controlFor(n->id, i);
     ImVec2 at = ImGui::GetCursorScreenPos();

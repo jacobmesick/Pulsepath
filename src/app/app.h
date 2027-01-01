@@ -102,6 +102,10 @@ struct App {
   void arrangeSelection(Arrange how);
   void ungroupSelection();
   void convertToPath();
+  void pointsToNodes(bool together);  // the selected points of the path being edited
+  void deletePoints();
+  void smoothPoints(bool smooth);
+  Node* editedPath() const;  // the path whose points the Edit points tool shows
   void finishPen(bool closed);
 
   // Drawings from files. They are read in the background; the newest request wins.

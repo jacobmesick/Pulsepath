@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <utility>
 
 #include "app.h"
 #include "imgui_internal.h"
@@ -198,7 +199,7 @@ void drawToolbar(App& a) {
   ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(px(20), px(20)));
   ImGui::Begin("Tools", nullptr, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
   static const std::pair<Tool, const char*> tools[] = {
-      {Tool::Select, "Select and move (V)"}, {Tool::Node, "Edit points (A)\nDouble-click a line to add a point, a point to make it smooth or sharp"},
+      {Tool::Select, "Select and move (V)"}, {Tool::Node, "Edit points (A)\nDouble-click a line to add a point, a point to make it smooth or sharp.\nRight-click selected points to give them nodes."},
       {Tool::Pen, "Pen (P)\nClick for corners, drag for curves. Click the first point to close, Enter to finish."},
       {Tool::Rect, "Rectangle (R)"}, {Tool::Ellipse, "Ellipse (E)"}, {Tool::Polygon, "Polygon (G)"}, {Tool::Star, "Star (S)"}, {Tool::Hand, "Pan (H, or hold Space)"}};
   float w = px(34);
@@ -227,14 +228,57 @@ void drawToolbar(App& a) {
   ImGui::PopStyleVar(2);
 }
 
+// Where a wire holds a point or handle, so that dragging would do nothing.
+static std::pair<bool, bool> heldByWire(const App& a, int path, int anchorId, const char* x, const char* y) {
+  std::pair<bool, bool> held{false, false};
+  if (!anchorId) return held;
+  for (Node* n : a.graph.pointNodes(path, anchorId)) {
+    const int i = n->inputIndex(x), k = n->inputIndex(y);
+    held.first |= i >= 0 && a.graph.linkInto(n->id, i), held.second |= k >= 0 && a.graph.linkInto(n->id, k);
+  }
+  return held;
+}
 static void dragAnchors(App& a, Overlay& o, Vec2 m) {
   // Work in the path's own coordinates, where the anchors are stored.
   Mat inv = st.beforeLocal.inverse();
   Vec2 d = inv.apply(m) - inv.apply(st.start);
   if (ImGui::GetIO().KeyShift) d = snapAngle(d);
   for (auto [c, i] : a.anchors)
-    if (c < (int)o.node->path.size() && i < (int)o.node->path[c].pts.size()) o.node->path[c].pts[i].p = st.before.path[c].pts[i].p + d;
+    if (c < (int)o.node->path.size() && i < (int)o.node->path[c].pts.size()) {
+      Anchor& q = o.node->path[c].pts[i];
+      auto [x, y] = heldByWire(a, o.node->id, q.id, "X", "Y");
+      if (x || y) a.say(std::string("A wire sets ") + (x && y ? "X and Y" : x ? "X" : "Y") + " of this point. Wire Move X or Move Y instead to keep dragging it.");
+      q.p = st.before.path[c].pts[i].p + Vec2{x ? 0 : d.x, y ? 0 : d.y};
+    }
   a.touch();
+}
+
+static void pointMenu(App& a, int path, const std::set<int>& noded) {
+  if (!ImGui::BeginPopup("points")) return;
+  Node* n = a.graph.find(path);
+  const int count = (int)a.anchors.size();
+  int without = 0, one = 0;
+  for (auto [c, i] : a.anchors)
+    if (c < (int)n->path.size() && i < (int)n->path[c].pts.size()) one = n->path[c].pts[i].id, without += !one || !noded.count(one);
+  if (!count) ImGui::TextDisabled("Click a point first, or drag a box around several.");
+  else if (count == 1) {
+    if (without && ImGui::MenuItem("Add point as a node")) a.pointsToNodes(false);
+    if (without) ui::tooltip("Gives this point its own X, Y and handles in the nodes, to wire up or learn with MIDI");
+    if (!without && ImGui::MenuItem("Show its node"))
+      if (auto v = a.graph.pointNodes(path, one); !v.empty()) a.select(v[0]->id), a.reveal = v[0]->id;
+  } else {
+    if (ImGui::MenuItem(("Add " + std::to_string(count) + " points as nodes").c_str(), nullptr, false, without > 0)) a.pointsToNodes(false);
+    ui::tooltip("One node for each point, with its own X, Y and handles");
+    if (ImGui::MenuItem(("Add " + std::to_string(count) + " points as one node").c_str())) a.pointsToNodes(true);
+    ui::tooltip("One node that moves, turns and spreads them together");
+  }
+  ImGui::Separator();
+  if (ImGui::MenuItem("Make smooth", nullptr, false, count > 0)) a.smoothPoints(true);
+  if (ImGui::MenuItem("Make sharp", nullptr, false, count > 0)) a.smoothPoints(false);
+  if (ImGui::MenuItem("Select all points", "Ctrl+A")) a.graphFocused = false, a.selectAll();
+  ImGui::Separator();
+  if (ImGui::MenuItem(count == 1 ? "Delete point" : "Delete points", "Del", false, count > 0)) a.deletePoints();
+  ImGui::EndPopup();
 }
 
 static void interact(App& a, ImDrawList* dl, Vec2 origin, bool hovered) {
@@ -261,6 +305,18 @@ static void interact(App& a, ImDrawList* dl, Vec2 origin, bool hovered) {
   }
 
   int sel = a.primary();
+  if (Node* n = a.graph.find(sel); n && a.tool == Tool::Node && !n->points.empty()) {  // a point's node is picked: show its path
+    if (Node* p = a.graph.pathOf(*n)) {
+      static int shown = 0;
+      if (std::exchange(shown, sel) != sel || a.anchors.empty()) {
+        a.anchors.clear();
+        for (int c = 0; c < (int)p->path.size(); c++)
+          for (int i = 0; i < (int)p->path[c].pts.size(); i++)
+            if (std::count(n->points.begin(), n->points.end(), p->path[c].pts[i].id)) a.anchors.insert({c, i});
+      }
+      sel = p->id;
+    }
+  }
   Overlay o = overlayFor(a, sel);
   auto begin = [&](Drag k) {
     st.drag = k, st.start = st.last = m, st.moved = false;
@@ -270,6 +326,19 @@ static void interact(App& a, ImDrawList* dl, Vec2 origin, bool hovered) {
   // --- outlines for everything selected ---
   for (int id : a.selection)
     if (Overlay q = overlayFor(a, id); q.valid) drawOutline(dl, q.look().path, view * q.toCanvas, ui::kAccent, px(1.3f));
+  if (o.valid && !a.selection.count(sel)) drawOutline(dl, o.look().path, view * o.toCanvas, ui::kAccent, px(1.3f));
+
+  // A ring around the points whose nodes are selected.
+  for (int id : a.selection)
+    if (Node* n = a.graph.find(id); n && !n->points.empty())
+      if (Node* p = a.graph.pathOf(*n))
+        if (Overlay q = overlayFor(a, p->id); q.valid)
+          for (auto& c : p->moved.empty() ? p->path : p->moved)
+            for (auto& k : c.pts)
+              if (std::count(n->points.begin(), n->points.end(), k.id)) {
+                Vec2 at = (view * q.local).apply(k.p);
+                dl->AddCircle(iv(at), px(9), kEdge, 0, px(4)), dl->AddCircle(iv(at), px(9), ui::kGoldBright, 0, px(2));
+              }
 
   // ================= Select tool =================
   if (a.tool == Tool::Select) {
@@ -459,6 +528,12 @@ static void interact(App& a, ImDrawList* dl, Vec2 origin, bool hovered) {
     } else if (path) {
       Mat lv = view * o.local;
       auto& P = o.node->path;
+      // What is on screen, with the path's Point nodes at work.
+      bool same = o.node->moved.size() == P.size();
+      for (size_t c = 0; same && c < P.size(); c++) same = o.node->moved[c].pts.size() == P[c].pts.size();
+      const Path L = same ? o.node->moved : P;
+      std::set<int> noded;
+      for (Node* n : a.graph.pointNodes(o.node->id)) noded.insert(n->points.begin(), n->points.end());
       struct Hit { Drag k; int c, i; } hit{Drag::None, 0, 0};
       float best = grab;
       auto test = [&](Vec2 p, Drag k, int c, int i) {
@@ -467,7 +542,7 @@ static void interact(App& a, ImDrawList* dl, Vec2 origin, bool hovered) {
       };
       for (int c = 0; c < (int)P.size(); c++)
         for (int i = 0; i < (int)P[c].pts.size(); i++) {
-          auto& q = P[c].pts[i];
+          auto& q = L[c].pts[i];
           bool on = a.anchors.count({c, i});
           Vec2 s = lv.apply(q.p);
           if (on) {
@@ -481,29 +556,23 @@ static void interact(App& a, ImDrawList* dl, Vec2 origin, bool hovered) {
               test(e, out ? Drag::HandleOut : Drag::HandleIn, c, i);
             }
           }
+          if (q.id && noded.count(q.id)) dl->AddCircle(iv(s), px(7.5f), kEdge, 0, px(3)), dl->AddCircle(iv(s), px(7.5f), ui::kGoldBright, 0, px(1.4f));
           square(dl, s, px(3.6f), on);
         }
       for (int c = 0; c < (int)P.size(); c++)  // anchors win over handles
         for (int i = 0; i < (int)P[c].pts.size(); i++)
-          if (float d = length(mouse - lv.apply(P[c].pts[i].p)); d < grab && (hit.k == Drag::None || d <= best + 1)) hit = {Drag::Anchor, c, i}, best = d;
+          if (float d = length(mouse - lv.apply(L[c].pts[i].p)); d < grab && (hit.k == Drag::None || d <= best + 1)) hit = {Drag::Anchor, c, i}, best = d;
 
       if (dbl && hit.k == Drag::Anchor) {  // sharp <-> smooth
-        auto& k = P[hit.c];
-        auto& q = k.pts[hit.i];
-        if (length(q.in) + length(q.out) > 1e-3f) q.in = q.out = {};
-        else {
-          int n = (int)k.pts.size();
-          Vec2 prev = k.pts[(hit.i + n - 1) % n].p, next = k.pts[(hit.i + 1) % n].p, d = normalize(next - prev);
-          q.in = d * (-length(prev - q.p) / 3), q.out = d * (length(next - q.p) / 3);
-        }
+        auto& q = P[hit.c].pts[hit.i];
         a.anchors = {{hit.c, hit.i}};
-        a.touch();
+        a.smoothPoints(length(q.in) + length(q.out) <= 1e-3f);
         st.drag = Drag::None;
       } else if (dbl) {
         int c, s;
         float t, d;
         Vec2 q = o.local.inverse().apply(m);
-        if (nearestOnPath(P, q, c, s, t, d) && d * o.local.scale() * a.zoom < grab) {
+        if (nearestOnPath(L, q, c, s, t, d) && d * o.local.scale() * a.zoom < grab) {
           int i = insertAnchor(P[c], s, t);
           a.anchors = {{c, i}};
           a.touch();
@@ -513,14 +582,21 @@ static void interact(App& a, ImDrawList* dl, Vec2 origin, bool hovered) {
           if (hit.k == Drag::Anchor) {
             if (io.KeyShift) {
               if (!a.anchors.erase({hit.c, hit.i})) a.anchors.insert({hit.c, hit.i});
-            } else if (!a.anchors.count({hit.c, hit.i})) a.anchors = {{hit.c, hit.i}};
+            } else if (!a.anchors.count({hit.c, hit.i}) || a.anchors.size() == 1) {
+              a.anchors = {{hit.c, hit.i}};
+              int show = o.node->id;  // its own settings in Properties, if it has a node
+              if (const int id = P[hit.c].pts[hit.i].id)
+                for (Node* n : a.graph.pointNodes(show, id))
+                  if (n->points.size() == 1) show = n->id;
+              a.select(show);
+            }
           }
           begin(hit.k), st.contour = hit.c, st.anchor = hit.i;
         } else {
           int other = hitItem(a, m, 4 / a.zoom);
           int c, s;
           float t, d = 1e9f;
-          nearestOnPath(P, o.local.inverse().apply(m), c, s, t, d);
+          nearestOnPath(L, o.local.inverse().apply(m), c, s, t, d);
           bool near = d * o.local.scale() * a.zoom < grab;
           if (near) {
             int n = (int)P[c].pts.size();
@@ -538,13 +614,23 @@ static void interact(App& a, ImDrawList* dl, Vec2 origin, bool hovered) {
         auto& q = P[st.contour].pts[st.anchor];
         auto& was = st.before.path[st.contour].pts[st.anchor];
         bool out = st.drag == Drag::HandleOut;
-        Vec2 h = o.local.inverse().apply(m) - q.p;
+        // Measured from where things show, less what its node adds.
+        const Anchor& now = L[st.contour].pts[st.anchor];
+        Vec2 h = o.local.inverse().apply(m) - now.p - (out ? now.out - q.out : now.in - q.in);
         if (io.KeyShift) h = snapAngle(h);
         Vec2 &mine = out ? q.out : q.in, &other = out ? q.in : q.out, wm = out ? was.out : was.in, wo = out ? was.in : was.out;
         mine = h;
         // A smooth point stays smooth; hold Alt to break it into a corner.
         bool smooth = length(wm) > 1e-3f && length(wo) > 1e-3f && dot(normalize(wm), normalize(wo)) < -0.995f;
         if (smooth && !io.KeyAlt) other = normalize(h) * -length(wo);
+        else if (!smooth || io.KeyAlt)
+          for (Node* n : a.graph.pointNodes(o.node->id, q.id))
+            if (int k = n->inputIndex("Smooth"); k >= 0) n->in[k].n = 0;
+        if (auto [x, y] = heldByWire(a, o.node->id, q.id, out ? "Handle 2 X" : "Handle 1 X", out ? "Handle 2 Y" : "Handle 1 Y"); x || y) {
+          if (x) mine.x = wm.x;
+          if (y) mine.y = wm.y;
+          a.say("A wire sets this handle. Disconnect it to drag the handle here.");
+        }
         a.touch();
       }
       if (st.drag == Drag::Marquee) {
@@ -553,18 +639,16 @@ static void interact(App& a, ImDrawList* dl, Vec2 origin, bool hovered) {
         dl->AddRectFilled(lo, hi, ui::gold(30)), dl->AddRect(lo, hi, ui::kAccent);
         for (int c = 0; c < (int)P.size(); c++)
           for (int i = 0; i < (int)P[c].pts.size(); i++) {
-            Vec2 q = lv.apply(P[c].pts[i].p);
+            Vec2 q = lv.apply(L[c].pts[i].p);
             if (q.x > lo.x && q.x < hi.x && q.y > lo.y && q.y < hi.y) a.anchors.insert({c, i});
           }
       }
-      if (!a.anchors.empty() && !io.WantTextInput && !a.graphFocused && (ImGui::IsKeyPressed(ImGuiKey_Delete) || ImGui::IsKeyPressed(ImGuiKey_Backspace))) {
-        for (auto it = a.anchors.rbegin(); it != a.anchors.rend(); ++it)
-          if (it->first < (int)P.size() && it->second < (int)P[it->first].pts.size()) P[it->first].pts.erase(P[it->first].pts.begin() + it->second);
-        std::erase_if(P, [](auto& c) { return c.pts.size() < 2; });
-        a.anchors.clear();
-        if (P.empty()) a.deleteSelection();
-        a.touch();
+      if (hovered && ImGui::IsMouseClicked(1)) {
+        if (hit.k == Drag::Anchor && !a.anchors.count({hit.c, hit.i})) a.anchors = {{hit.c, hit.i}};
+        ImGui::OpenPopup("points");
       }
+      pointMenu(a, o.node->id, noded);
+      if (!a.anchors.empty() && !io.WantTextInput && !a.graphFocused && (ImGui::IsKeyPressed(ImGuiKey_Delete) || ImGui::IsKeyPressed(ImGuiKey_Backspace))) a.deletePoints();
     }
   }
 
@@ -666,8 +750,8 @@ static void fit(App& a, Vec2 size, float margin) {
 }
 
 void App::selectAll() {
-  const Node* n = graph.find(primary());
-  if (!graphFocused && tool == Tool::Node && n && n->def->type == "path") {  // every point of the path being edited
+  const Node* n = editedPath();
+  if (!graphFocused && tool == Tool::Node && n) {  // every point of the path being edited
     for (int c = 0; c < (int)n->path.size(); c++)
       for (int i = 0; i < (int)n->path[c].pts.size(); i++) anchors.insert({c, i});
     return;
