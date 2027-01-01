@@ -7,6 +7,7 @@ A vector drawing program for Windows that moves to music. You draw shapes on a c
 - **Draw**: Pen (P), Rectangle (R), Ellipse (E), Polygon (G), Star (S). Each object wires itself into the picture.
 - **Edit points**: A. Double-click a line to add a point, or a point to switch between sharp and smooth.
 - **Nodes**: press Tab or right-click the graph. Drag from one pin to another to wire them. Drop a wire on empty space to choose what comes next.
+- **Palette**: click a swatch for the fill of what is selected, right-click for its outline. Double-click a swatch to change it, or drag it onto any color setting. Palettes has ready-made ones and saves your own. The Palette and Palette Spread nodes read the same swatches, so changing the palette recolors everything wired to them.
 - **Properties panel**: select a node and click the circle beside a setting. Then click **Learn MIDI** and move a knob.
 - **Layout**: View > Layout puts the nodes beside or below the canvas (Ctrl+1, Ctrl+2, Ctrl+3). Or drag any panel by its name and drop it on the blue guides. PulsePath remembers it.
 - **Sound**: it follows your default speakers. The Audio menu has other sources and a test beat.
@@ -21,6 +22,7 @@ A vector drawing program for Windows that moves to music. You draw shapes on a c
 | Drawing, point editing, node graph, animation, math, logic | Working |
 | Desktop audio, beat detection | Working |
 | Properties panel and MIDI Learn | Working, not yet tried with a physical controller |
+| Color palette, including .gpl files from Inkscape and GIMP | Working |
 | SVG and PNG export | Working. Combine keeps true curves; Offset turns them into fine straight segments |
 | Spout output | Working. Checked on Windows with a software graphics driver, not yet with Resolume, OBS or HeavyM |
 | NDI output | Not planned unless another computer has to receive the picture |

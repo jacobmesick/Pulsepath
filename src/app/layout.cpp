@@ -1,4 +1,5 @@
 // Where the panels sit: ready-made layouts, free dragging, and remembering the result.
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 
@@ -7,6 +8,23 @@
 
 namespace pp {
 using ui::px;
+
+static constexpr float kPaletteHeight = 64;
+
+// Someone's own layout from before there was a palette: put it under their canvas.
+static void addPalette() {
+  static bool missing = !ImGui::FindWindowSettingsByID(ImHashStr("Palette"));
+  if (!missing) return;
+  auto* canvas = ImGui::FindWindowByName("Canvas");
+  if (!canvas) return;  // panels get their sizes on the first frame
+  missing = false;
+  ImGuiDockNode* node = canvas->DockNode;
+  auto* palette = ImGui::FindWindowByName("Palette");
+  if (!node || (palette && palette->DockNode)) return;  // a fresh layout has its palette already
+  ImGuiID rest, below = ImGui::DockBuilderSplitNode(node->ID, ImGuiDir_Down, std::clamp(px(kPaletteHeight) / node->Size.y, 0.05f, 0.4f), nullptr, &rest);
+  ImGui::DockBuilderDockWindow("Canvas", rest);
+  ImGui::DockBuilderDockWindow("Palette", below);
+}
 
 static void build(ImGuiID root, Layout layout) {
   ImVec2 size = ImGui::GetMainViewport()->WorkSize;
@@ -22,6 +40,8 @@ static void build(ImGuiID root, Layout layout) {
     props = ImGui::DockBuilderSplitNode(rest, ImGuiDir_Right, px(310) / size.x, nullptr, &rest);
     nodes = ImGui::DockBuilderSplitNode(rest, layout == Layout::Below ? ImGuiDir_Down : ImGuiDir_Right, layout == Layout::Below ? 0.42f : 0.5f, nullptr, &rest);
   }
+  ImGuiID palette = ImGui::DockBuilderSplitNode(rest, ImGuiDir_Down, px(kPaletteHeight) / (size.y * (layout == Layout::Below ? 0.58f : 1)), nullptr, &rest);
+  ImGui::DockBuilderDockWindow("Palette", palette);
   ImGui::DockBuilderDockWindow("Tools", tools);
   ImGui::DockBuilderDockWindow("Canvas", rest);
   ImGui::DockBuilderDockWindow("Nodes", nodes);
@@ -38,6 +58,7 @@ void arrangePanels(App& a) {
     a.fitCanvas = a.fitGraph = true;
     ImGui::MarkIniSettingsDirty();
   }
+  else addPalette();
   // The tool strip is not a panel: it keeps its place and nothing can be dropped on it.
   if (auto* w = ImGui::FindWindowByName("Tools"); w && w->DockNode && !w->DockNode->IsRootNode())
     w->DockNode->SetLocalFlags(w->DockNode->LocalFlags | (int)ImGuiDockNodeFlags_NoTabBar | (int)ImGuiDockNodeFlags_NoResizeX |
@@ -45,7 +66,7 @@ void arrangePanels(App& a) {
   ImGui::DockSpaceOverViewport(root);
 }
 
-std::string layoutPath() {
+std::string dataFolder() {
   namespace fs = std::filesystem;
 #ifdef _WIN32
   const wchar_t* base = _wgetenv(L"APPDATA");
@@ -59,7 +80,11 @@ std::string layoutPath() {
   std::error_code e;
   fs::create_directories(dir, e);
   if (e) return "";
-  auto u = (dir / "layout.ini").u8string();
+  auto u = dir.u8string();
   return std::string(u.begin(), u.end());
+}
+std::string layoutPath() {
+  std::string dir = dataFolder();
+  return dir.empty() ? "" : dir + "/layout.ini";
 }
 }  // namespace pp

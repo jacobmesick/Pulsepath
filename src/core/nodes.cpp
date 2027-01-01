@@ -190,7 +190,7 @@ std::vector<NodeDef> build() {
           it.cap = it.join = e.integer(4);
         });
       });
-  add("gradient", "Gradient", "Style", "Blends two colours across each shape.",
+  add("gradient", "Gradient", "Style", "Blends two colors across each shape.",
       {shape(), color("Color A", kAmber), color("Color B", {0.84f, 0.2f, 0.35f, 1}), choice("Type", {"Linear", "Radial"}),
        num("Angle", 90, -360, 360, "deg"), choice("Apply to", {"Fill", "Stroke"})},
       S, [](const Eval& e) {
@@ -213,14 +213,31 @@ std::vector<NodeDef> build() {
           });
         });
       });
-  add("color", "Color", "Style", "Makes a colour from hue, saturation and brightness.",
+  add("color", "Color", "Style", "Makes a color from hue, saturation and brightness.",
       {num("Hue", 0.08f, 0, 1), num("Saturation", 0.8f, 0, 1), num("Brightness", 1, 0, 1), num("Opacity", 1, 0, 1)},
       {color("Color", kAmber)}, [](const Eval& e) {
         e.out(0, hsv(e.num(0), clamp01(e.num(1)), clamp01(e.num(2)), clamp01(e.num(3))));
       });
-  add("mixcolor", "Mix Colors", "Style", "Moves from one colour to another.",
+  add("mixcolor", "Mix Colors", "Style", "Moves from one color to another.",
       {color("A", kTeal), color("B", kAmber), num("Mix", 0.5f, 0, 1)}, {color("Color", kAmber)},
       [](const Eval& e) { e.out(0, lerp(e.col(0), e.col(1), clamp01(e.num(2)))); });
+  add("palette", "Palette", "Style", "Colors from the Palette strip. Position runs over all of them: try audio or a MIDI knob. Step moves on by whole colors: try a Counter.",
+      {num("Position", 0, 0, 1), num("Step", 0, 0, 16), toggle("Blend", true)},
+      {color("Color", kAmber), color("Next", kAmber), color("After next", kAmber)}, [](const Eval& e) {
+        for (int i = 0; i < 3; i++) e.out(i, samplePalette(e.palette, e.num(0), e.num(1) + i, e.on(2)));
+      });
+  add("palettespread", "Palette Spread", "Style", "Gives each shape or copy its own color from the Palette strip. Put it after a Repeat.",
+      {shape(), num("Shift", 0, 0, 1), num("Spread", 1, 0, 4), toggle("Blend", true), choice("Apply to", {"Fill", "Stroke", "Both"})},
+      S, [](const Eval& e) {
+        const float n = (float)std::max<size_t>(1, e.shape(0).items.size()), colors = (float)std::max<size_t>(1, e.palette.size());
+        int i = 0;
+        each(e, [&](Item& it) {
+          Color c = samplePalette(e.palette, 0, (e.num(1) + e.num(2) * i++ / n) * colors, e.on(3));
+          Paint p{Paint::Solid, c, c, 0};
+          if (e.integer(4) != 1) it.fill = p;
+          if (e.integer(4) != 0) it.stroke = p;
+        });
+      });
 
   // ---- Effects ------------------------------------------------------------------
   add("transform", "Transform", "Effects", "Moves, turns and scales.",
@@ -309,7 +326,7 @@ std::vector<NodeDef> build() {
         for (auto& it : a.items) pa.insert(pa.end(), it.path.begin(), it.path.end());
         for (auto& it : b.items) pb.insert(pb.end(), it.path.begin(), it.path.end());
         auto s = std::make_shared<Shape>();
-        s->items.push_back(a.items[0]);  // keeps A's colours
+        s->items.push_back(a.items[0]);  // keeps A's colors
         s->items[0].path = booleanOp(pa, pb, (BoolOp)std::clamp(e.integer(2), 0, 3));
         e.out(0, ShapePtr(s));
       });
@@ -565,13 +582,19 @@ std::vector<NodeDef> build() {
         }
         e.out(0, v);
       });
-  add("range", "Map Range", "Math", "Turns one range into another: 0..1 audio into 50..300 pixels.",
+  add("range", "Map Range", "Math", "Turns one range into another: 0..1 audio into 50..300 pixels. Decimals rounds the result.",
       {num("Input", 0, 0, 1), num("From Low", 0, -1000, 1000), num("From High", 1, -1000, 1000), num("To Low", 0, -1000, 1000),
-       num("To High", 100, -1000, 1000), toggle("Clamp", true), choice("Curve", kEases)},
+       num("To High", 100, -1000, 1000), toggle("Clamp", true), choice("Curve", kEases),
+       choice("Decimals", {"All", "0", "1", "2", "3", "4"})},
       value(), [](const Eval& e) {
         float d = e.num(2) - e.num(1), t = std::fabs(d) > 1e-9f ? (e.num(0) - e.num(1)) / d : 0;
         if (e.on(5) || e.integer(6) > 0) t = ease(t, e.integer(6));
-        e.out(0, lerp(e.num(3), e.num(4), t));
+        float v = lerp(e.num(3), e.num(4), t);
+        if (int k = std::clamp(e.integer(7), 0, 5)) {
+          double scale = std::pow(10.0, k - 1);
+          v = (float)(std::round(v * scale) / scale);
+        }
+        e.out(0, v);
       });
   add("mix", "Mix", "Math", "Crossfades between two values.",
       {num("A", 0, -1000, 1000), num("B", 1, -1000, 1000), num("Mix", 0.5f, 0, 1)}, value(),

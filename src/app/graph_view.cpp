@@ -211,7 +211,10 @@ static void drawNode(App& a, Node& n, ImDrawList* dl, Vec2 origin) {
     if (v.type == Type::Color) dl->AddRectFilled({x, y + 7 * u}, {x + mw, y + kRow * u - 7 * u}, ui::color(v.c), 2 * u);
     else if (v.type == Type::Number) {
       char b[24];
-      snprintf(b, sizeof b, std::fabs(v.n) >= 100 ? "%.0f" : "%.2f", v.n);
+      float size = std::fabs(v.n);
+      int digits = size >= 1000 ? 0 : size >= 100 ? 1 : 2;
+      if (int k = n.inputIndex("Decimals"); k >= 0 && n.live[k].n >= 1) digits = std::min(4, (int)n.live[k].n - 1);
+      snprintf(b, sizeof b, "%.*f", digits, v.n);
       float tw = ImGui::CalcTextSize(b).x;
       dl->AddText({x + mw - tw, y + (kRow * u - ImGui::GetFontSize()) / 2}, ui::typeColor(Type::Number), b);
     }

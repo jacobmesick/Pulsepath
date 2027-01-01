@@ -171,7 +171,7 @@ void drawToolbar(App& a) {
   ui::tooltip("Fill for the next shape you draw");
   ImGui::TextDisabled("Line");
   if (ui::valueWidget("stroke", cp, s, w, 0, 1, false)) a.stroke = s.c;
-  ui::tooltip("Line colour for the next open path you draw");
+  ui::tooltip("Line color for the next open path you draw");
   ImGui::End();
   ImGui::PopStyleVar(2);
 }

@@ -105,6 +105,10 @@ bool valueWidget(const char* id, const Pin& p, Value& v, float width, float lo, 
     ImGuiColorEditFlags f = ImGuiColorEditFlags_AlphaPreviewHalf | ImGuiColorEditFlags_AlphaBar;
     if (ImGui::ColorButton("##c", {c[0], c[1], c[2], c[3]}, f | ImGuiColorEditFlags_NoTooltip, {width, ImGui::GetFrameHeight()}))
       ImGui::OpenPopup("pick");
+    if (ImGui::BeginDragDropTarget()) {  // a swatch from the Palette strip
+      if (auto* d = ImGui::AcceptDragDropPayload(IMGUI_PAYLOAD_TYPE_COLOR_4F)) memcpy(&v.c, d->Data, sizeof v.c), changed = true;
+      ImGui::EndDragDropTarget();
+    }
     ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase);
     if (ImGui::BeginPopup("pick")) {
       ImGui::SetNextItemWidth(px(210));
@@ -131,11 +135,14 @@ bool valueWidget(const char* id, const Pin& p, Value& v, float width, float lo, 
     if (c) v.n = (float)i, changed = true;
   } else {
     float range = std::fabs(hi - lo);
+    // Plain numbers can be anything from 0.01 to 1000, so small ones move slowly.
+    float speed = !*p.unit && range > 500 ? std::clamp(std::fabs(v.n) / 100, 0.01f, range / 500) : range / 500;
+    int rounding = range > 50 ? 0 : ImGuiSliderFlags_NoRoundToFormat;  // keep what is stored equal to what is shown
     // Percent signs in units would be read as format codes; none are used.
     char fmt[32];
-    snprintf(fmt, sizeof fmt, "%%.%df%s%s", range > 50 ? 0 : range > 5 ? 2 : 3, *p.unit ? " " : "", p.unit);
-    bool c = slider ? ImGui::SliderFloat("##f", &v.n, lo, hi, fmt, ImGuiSliderFlags_NoRoundToFormat)
-                    : ImGui::DragFloat("##f", &v.n, range / 500, 0, 0, fmt, ImGuiSliderFlags_NoRoundToFormat);
+    snprintf(fmt, sizeof fmt, "%%.%df%s%s", shownDecimals(v.n, range, ImGui::GetActiveID() == ImGui::GetID("##f")), *p.unit ? " " : "", p.unit);
+    bool c = slider ? ImGui::SliderFloat("##f", &v.n, lo, hi, fmt, rounding)
+                    : ImGui::DragFloat("##f", &v.n, speed, 0, 0, fmt, rounding);
     changed |= c;
   }
   ImGui::PopID();

@@ -7,6 +7,7 @@
 
 #include "audio_analysis.h"
 #include "geometry.h"
+#include "palette.h"
 
 namespace pp {
 
@@ -37,6 +38,10 @@ struct Pin {
   bool repeats = false;  // last input of a node that keeps growing (Layers)
 };
 
+// How many decimals to show for a value, so that what was typed is what you see.
+// `fine` shows enough to drag small values precisely.
+int shownDecimals(float v, float range, bool fine = false);
+
 struct MidiState {
   std::array<std::array<float, 128>, 16> cc{};
   std::array<std::array<float, 128>, 16> note{};  // velocity while held
@@ -56,6 +61,7 @@ struct Node;
 struct Eval {
   Node& node;
   const FrameContext& f;
+  const Palette& palette;
   float num(int i) const;
   int integer(int i) const;
   bool on(int i) const;
@@ -114,6 +120,7 @@ class Graph {
   std::vector<Control> controls;
   float width = 1920, height = 1080;
   float bpm = 120;
+  Palette palette = readyPalettes()[0].colors;  // the swatches, which Palette nodes read live
 
   Node* add(const std::string& type, Vec2 pos = {});
   void remove(int id);
@@ -151,6 +158,13 @@ Graph starterScene();
 // Adds a shape node to the picture: wires it through a Style node into Layers
 // and the output, creating those if needed. Returns the shape node.
 Node* placeObject(Graph& g, const std::string& type, Color fill, Color stroke, float strokeWidth);
+
+// Which settings a palette click changes for a selected node: its own colors, or those of
+// the nearest Style or Gradient on its wires. Pins are -1 where there is nothing to set.
+struct ColorTarget {
+  int node = 0, fill = -1, outline = -1;
+};
+ColorTarget colorTarget(const Graph& g, int node);
 
 std::string exportSvg(const Graph& g);
 
