@@ -2,6 +2,10 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <commdlg.h>
+#include <shlobj.h>
+
+#include <filesystem>
+#include <fstream>
 
 namespace pp {
 static std::wstring wide(const std::string& s) {
@@ -27,6 +31,56 @@ static std::string ask(const char* name, const char* ext, bool save) {
   out.resize(out.size() - 1);
   return out;
 }
+static std::string narrow(const std::wstring& w) {
+  std::string s(WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), nullptr, 0, nullptr, nullptr), 0);
+  WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), s.data(), (int)s.size(), nullptr, nullptr);
+  return s;
+}
+std::string askFolder(const char* title) {
+  const bool started = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));
+  std::string out;
+  IFileOpenDialog* d = nullptr;
+  if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&d)))) {
+    FILEOPENDIALOGOPTIONS o = 0;
+    d->GetOptions(&o);
+    d->SetOptions(o | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR);
+    d->SetTitle(wide(title).c_str());
+    IShellItem* item = nullptr;
+    wchar_t* path = nullptr;
+    if (SUCCEEDED(d->Show(GetActiveWindow())) && SUCCEEDED(d->GetResult(&item))) {
+      if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) out = narrow(path), CoTaskMemFree(path);
+      item->Release();
+    }
+    d->Release();
+  }
+  if (started) CoUninitialize();
+  return out;
+}
+std::string wallpaperProjects() {
+  namespace fs = std::filesystem;
+  wchar_t steam[1024];
+  DWORD size = sizeof steam;
+  if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Valve\\Steam", L"SteamPath", RRF_RT_REG_SZ, nullptr, steam, &size) != ERROR_SUCCESS) return "";
+  std::vector<fs::path> libraries{steam};
+  // Steam lists its other drives in a text file, as "path" "D:\\SteamLibrary".
+  std::ifstream list(libraries[0] / "steamapps" / "libraryfolders.vdf");
+  for (std::string line; std::getline(list, line);) {
+    size_t k = line.find("\"path\"");
+    if (k == std::string::npos || (k = line.find('"', k + 6)) == std::string::npos) continue;
+    std::string p;
+    for (size_t i = k + 1; i < line.size() && line[i] != '"'; i++) {
+      if (line[i] == '\\' && i + 1 < line.size()) i++;
+      p += line[i];
+    }
+    libraries.push_back(wide(p));
+  }
+  std::error_code e;
+  for (auto& l : libraries) {
+    fs::path we = l / "steamapps" / "common" / "wallpaper_engine";
+    if (fs::is_directory(we / "projects", e)) return narrow((we / "projects" / "myprojects").wstring());
+  }
+  return "";
+}
 std::string askOpenFile(const char* n, const char* e) { return ask(n, e, false); }
 std::string askSaveFile(const char* n, const char* e) { return ask(n, e, true); }
 }  // namespace pp
@@ -34,5 +88,7 @@ std::string askSaveFile(const char* n, const char* e) { return ask(n, e, true); 
 namespace pp {  // development builds only: fixed names in the working folder
 std::string askOpenFile(const char*, const char* e) { return std::string("scene.") + e; }
 std::string askSaveFile(const char*, const char* e) { return std::string("scene.") + e; }
+std::string askFolder(const char*) { return "."; }
+std::string wallpaperProjects() { return ""; }
 }  // namespace pp
 #endif

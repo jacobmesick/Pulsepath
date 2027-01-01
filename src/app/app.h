@@ -102,6 +102,8 @@ struct App {
   bool save(const std::string& path);
   bool exportSvgFile(const std::string& path);
   bool exportPng(const std::string& path);
+  // Writes a live wallpaper to `folder`, or straight into Wallpaper Engine's own list when empty.
+  bool exportWallpaper(std::string folder = "");
 };
 
 void saveWindowPng(const char* path, int w, int h);  // for automated screenshots
@@ -149,5 +151,7 @@ std::string readFile(const std::string& path);  // empty when it cannot be read
 // file dialogs: native on Windows
 std::string askOpenFile(const char* filterName, const char* extension);
 std::string askSaveFile(const char* filterName, const char* extension);
+std::string askFolder(const char* title);
+std::string wallpaperProjects();  // where Wallpaper Engine keeps a person's own wallpapers, or empty if it isn't installed
 
 }  // namespace pp

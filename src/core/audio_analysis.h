@@ -25,12 +25,17 @@ class AudioAnalyzer {
  public:
   // `mono` holds the most recent kFftSize samples, oldest first.
   const AudioFrame& process(const float* mono, int sampleRate, float dt);
+  // For hosts that only give a spectrum (Wallpaper Engine): kSpectrumBands loudness values, low to high, 0 or more.
+  const AudioFrame& processBands(const float* bands, float dt);
   const AudioFrame& frame() const { return out_; }
   bool autoLevel = true;
   float gain = 1;
 
  private:
+  void levels(std::array<float, kSpectrumBands>& raw, float dt);  // spectrum, bass, mid, treble
+  void beat(float dt);
   AudioFrame out_;
+  double waveTime_ = 0;
   std::vector<std::complex<float>> fft_;  // work space
   float peak_ = 0, prevBass_ = 0, fluxAvg_ = 0, sinceBeat_ = 1;
 };
