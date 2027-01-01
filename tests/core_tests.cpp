@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "core/arrange.h"
 #include "core/graph.h"
 #include "core/replay.h"
 using namespace pp;
@@ -300,6 +301,65 @@ static void replay() {
   CHECK((h264Header(au) == std::vector<uint8_t>{0, 0, 0, 1, 0x67, 1, 2, 3, 0, 0, 0, 1, 0x68, 4, 5}));
   CHECK(h264Header({0, 0, 1, 0x65, 1}).empty() && h264Header({}).empty());
 }
+static void arranging() {
+  auto near = [](float a, float b) { return std::fabs(a - b) < 0.2f; };
+  Graph g;
+  Node *a = g.add("rect"), *b = g.add("rect"), *c = g.add("rect"), *lay = g.add("layers"), *out = g.add("output");
+  auto set = [](Node* n, const char* p, float v) { n->in[n->inputIndex(p)].n = v; };
+  auto at = [](Node* n, const char* p) { return n->in[n->inputIndex(p)].n; };
+  auto put = [&](Node* n, float x, float y, float w) { set(n, "X", x), set(n, "Y", y), set(n, "Width", w), set(n, "Height", 100); };
+  auto reset = [&] { put(a, 200, 300, 100), put(b, 500, 400, 200), put(c, 1000, 700, 300); };
+  Node* turn = g.add("transform");  // c reaches the canvas turned a quarter and pushed by the music
+  Node* music = g.add("audio");
+  reset();
+  CHECK(g.connect(a->id, 0, lay->id, 0) && g.connect(b->id, 0, lay->id, 1) && g.connect(c->id, 0, turn->id, 0) && g.connect(turn->id, 0, lay->id, 2));
+  CHECK(g.connect(lay->id, 0, out->id, 0) && g.connect(music->id, 0, turn->id, turn->inputIndex("Move X")));
+  std::vector<std::set<int>> all{{a->id}, {b->id}, {c->id}};
+  ArrangeOptions o;
+  auto r = arrange(g, all, Arrange::Left, o);
+  CHECK(r.placed == 3 && !r.held && near(at(a, "X"), 200) && near(at(b, "X"), 250) && near(at(c, "X"), 300) && near(at(b, "Y"), 400));
+  reset(), arrange(g, all, Arrange::Bottom, o);
+  CHECK(near(at(a, "Y"), 700) && near(at(b, "Y"), 700) && near(at(a, "X"), 200));
+  reset(), arrange(g, all, Arrange::SpaceAcross, o);  // 150..1150 less 600 leaves two gaps of 200
+  CHECK(near(at(a, "X"), 200) && near(at(b, "X"), 550) && near(at(c, "X"), 1000));
+  o.exact = true, o.gap = 10;
+  reset(), arrange(g, all, Arrange::SpaceAcross, o);
+  CHECK(near(at(b, "X"), 360) && near(at(c, "X"), 620));
+  o = {}, o.toCanvas = true;
+  reset(), arrange(g, {{a->id, b->id}}, Arrange::Center, o);  // a group keeps its inner spacing
+  CHECK(near(at(b, "X") - at(a, "X"), 300) && near((at(a, "X") - 50 + at(b, "X") + 100) / 2, 960));
+  reset(), arrange(g, all, Arrange::Top, o);
+  CHECK(near(at(a, "Y"), 50) && near(at(c, "Y"), 50));
+  set(turn, "Rotation", 90), o = {};
+  reset(), arrange(g, all, Arrange::Top, o);
+  g.evaluate({});
+  float top[3] = {1e9f, 1e9f, 1e9f};
+  for (auto& it : g.result()->items)
+    for (int k = 0; k < 3; k++)
+      if (all[k].count(it.source)) top[k] = std::min(top[k], bounds(it.path).min.y);
+  CHECK(near(top[0], top[1]) && near(top[1], top[2]));
+  // A wired X can't be set, so the others go to it.
+  Node* knob = g.add("number");
+  knob->in[0].n = 600;
+  CHECK(g.connect(knob->id, 0, b->id, b->inputIndex("X")));
+  reset();
+  r = arrange(g, {{a->id}, {b->id}}, Arrange::Left, o);
+  CHECK(r.placed == 1 && r.held == 1 && near(at(a, "X"), 550));
+  r = arrange(g, {{a->id}, {b->id}}, Arrange::Top, o);
+  CHECK(r.placed == 2 && !r.held);
+  // A ring of copies moves as the ring.
+  Graph s = starterScene();
+  int bar = 0;
+  for (auto& n : s.nodes)
+    if (n->title() == "Bar") bar = n->id;
+  o.toCanvas = true;
+  r = arrange(s, {{bar}}, Arrange::Left, o);
+  s.evaluate({});
+  Rect ring;
+  for (auto& it : s.result()->items)
+    if (it.source == bar) ring.add(bounds(it.path).min), ring.add(bounds(it.path).max);
+  CHECK(r.placed == 1 && std::fabs(ring.min.x) < 1 && ring.size().x > 800);
+}
 static void grouping() {
   Graph g = starterScene();
   FrameContext f;
@@ -428,7 +488,7 @@ static void svg() {
 }
 
 int main() {
-  geometry(), direction(), trimming(), warping(), booleans(), audio(), beatDetection(), graphRules(), everyNodeSurvives(), saveAndLoad(), midiLearn(), decimals(), replay(), grouping(), palettes(), triggers(), svg();
+  geometry(), direction(), trimming(), warping(), booleans(), audio(), beatDetection(), graphRules(), everyNodeSurvives(), saveAndLoad(), midiLearn(), decimals(), replay(), grouping(), arranging(), palettes(), triggers(), svg();
   printf("%d node types. %d checks, %d failed\n", (int)nodeLibrary().size(), checks, failures);
   return failures != 0;
 }

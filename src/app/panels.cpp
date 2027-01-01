@@ -267,6 +267,10 @@ void drawMenuBar(App& a) {
     if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, !a.selection.empty())) a.duplicateSelection();
     if (ImGui::MenuItem("Delete", "Del", false, !a.selection.empty())) a.deleteSelection();
     ImGui::Separator();
+    if (ImGui::MenuItem("Select all", "Ctrl+A")) a.selectAll();
+    if (ImGui::MenuItem("Deselect all", "Ctrl+Shift+A", false, !a.selection.empty())) a.deselectAll();
+    ImGui::Separator();
+    arrangeMenu(a);
     if (ImGui::MenuItem("Group", "Ctrl+G", false, !a.selection.empty())) a.groupSelection();
     if (ImGui::MenuItem("Ungroup", "Ctrl+Shift+G", false, a.graph.groupOf(a.selection) != 0)) a.ungroupSelection();
     ImGui::Separator();
@@ -365,6 +369,7 @@ void handleShortcuts(App& a) {
   const bool ctrl = io.KeyCtrl || ctrlBefore, shift = io.KeyShift || shiftBefore;
   ctrlBefore = io.KeyCtrl, shiftBefore = io.KeyShift;
   if (ImGui::IsKeyPressed(ImGuiKey_F11, false)) a.outputOnly = !a.outputOnly;
+  const bool wasOutputOnly = a.outputOnly, closedPopup = ImGui::GetCurrentContext()->OpenPopupStack.Size > 0;
   if (a.outputOnly && ImGui::IsKeyPressed(ImGuiKey_Escape)) a.outputOnly = false;
   for (int i = 0; i < 4; i++)  // works while typing and in Output only, because the moment passes
     if (ImGui::IsKeyPressed((ImGuiKey)(ImGuiKey_F5 + i), false)) a.saveReplay(15 * (i + 1));
@@ -377,6 +382,7 @@ void handleShortcuts(App& a) {
     if (ImGui::IsKeyPressed(ImGuiKey_Y)) a.doRedo();
     if (key(ImGuiKey_D)) a.duplicateSelection();
     if (key(ImGuiKey_G)) shift ? a.ungroupSelection() : a.groupSelection();
+    if (key(ImGuiKey_A)) shift ? a.deselectAll() : a.selectAll();
     if (key(ImGuiKey_N)) request(a, Pending::New);
     if (key(ImGuiKey_O)) request(a, Pending::Open);
     if (key(ImGuiKey_S)) shift ? saveAs(a) : saveNow(a);
@@ -392,6 +398,7 @@ void handleShortcuts(App& a) {
                                                      {ImGuiKey_E, Tool::Ellipse}, {ImGuiKey_G, Tool::Polygon}, {ImGuiKey_S, Tool::Star}, {ImGuiKey_H, Tool::Hand}};
   for (auto [k, t] : tools)
     if (key(k)) a.setTool(t);
+  if (key(ImGuiKey_Escape) && a.pen.pts.empty() && a.tool != Tool::Pen && !wasOutputOnly && !closedPopup) a.deselectAll();
   bool del = key(ImGuiKey_Delete) || key(ImGuiKey_Backspace);
   if (del && !a.selection.empty() && (a.graphFocused || (a.anchors.empty() && a.pen.pts.empty()))) a.deleteSelection();
 }
