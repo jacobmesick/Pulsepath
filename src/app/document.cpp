@@ -56,7 +56,7 @@ void App::finishPen(bool closed) {
     pen.closed = closed;
     // A closed path starts filled; an open one starts as a line.
     Color f = fill, s = stroke;
-    if (closed) s.a = 0;
+    if (closed && f.a > 0) s.a = 0;
     else f.a = 0, s.a = std::max(s.a, 1.f);
     Node* n = placeObject(graph, "path", f, s, strokeWidth);
     n->path = {pen};
@@ -116,7 +116,7 @@ void App::convertToPath() {
 }
 
 // --- files -------------------------------------------------------------------
-static bool writeFile(const std::string& path, const std::string& data) {
+bool writeFile(const std::string& path, const std::string& data) {
   // Write next to the target first, so a crash or full disk cannot ruin a good file.
   fs::path target = utf8(path), temp = target;
   temp += ".tmp";
@@ -130,6 +130,12 @@ static bool writeFile(const std::string& path, const std::string& data) {
   fs::rename(temp, target, ec);
   if (ec) fs::remove(temp, ec);
   return !ec || fs::exists(target);
+}
+std::string readFile(const std::string& path) {
+  std::ifstream i(utf8(path), std::ios::binary);
+  std::stringstream ss;
+  ss << i.rdbuf();
+  return i ? ss.str() : "";
 }
 void App::newScene(bool starter) {
   graph = starter ? starterScene() : Graph();

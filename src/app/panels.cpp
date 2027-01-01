@@ -308,20 +308,24 @@ void drawMenuBar(App& a) {
 
 void handleShortcuts(App& a) {
   auto& io = ImGui::GetIO();
+  // A macro pad can press a key and let go of Ctrl within one picture, so Ctrl also counts if it was held one picture ago.
+  static bool ctrlBefore = false, shiftBefore = false;
+  const bool ctrl = io.KeyCtrl || ctrlBefore, shift = io.KeyShift || shiftBefore;
+  ctrlBefore = io.KeyCtrl, shiftBefore = io.KeyShift;
   if (ImGui::IsKeyPressed(ImGuiKey_F11, false)) a.outputOnly = !a.outputOnly;
   if (a.outputOnly && ImGui::IsKeyPressed(ImGuiKey_Escape)) a.outputOnly = false;
   if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) && ImGui::GetCurrentContext()->OpenPopupStack.Size > 0 && pending == Pending::None)
     ImGui::ClosePopupToLevel(0, true);
   if (io.WantTextInput || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) return;
   auto key = [](ImGuiKey k) { return ImGui::IsKeyPressed(k, false); };
-  if (io.KeyCtrl) {
-    if (ImGui::IsKeyPressed(ImGuiKey_Z)) io.KeyShift ? a.doRedo() : a.doUndo();
+  if (ctrl) {
+    if (ImGui::IsKeyPressed(ImGuiKey_Z)) shift ? a.doRedo() : a.doUndo();
     if (ImGui::IsKeyPressed(ImGuiKey_Y)) a.doRedo();
     if (key(ImGuiKey_D)) a.duplicateSelection();
     if (key(ImGuiKey_N)) request(a, Pending::New);
     if (key(ImGuiKey_O)) request(a, Pending::Open);
-    if (key(ImGuiKey_S)) io.KeyShift ? saveAs(a) : saveNow(a);
-    if (key(ImGuiKey_C) && io.KeyShift) a.convertToPath();
+    if (key(ImGuiKey_S)) shift ? saveAs(a) : saveNow(a);
+    if (key(ImGuiKey_C) && shift) a.convertToPath();
     if (key(ImGuiKey_0)) a.fitCanvas = true;
     for (int i = 0; i < (int)Layout::Count; i++)
       if (key((ImGuiKey)(ImGuiKey_1 + i))) a.wantLayout = (Layout)i;

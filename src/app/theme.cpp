@@ -105,6 +105,10 @@ bool valueWidget(const char* id, const Pin& p, Value& v, float width, float lo, 
     ImGuiColorEditFlags f = ImGuiColorEditFlags_AlphaPreviewHalf | ImGuiColorEditFlags_AlphaBar;
     if (ImGui::ColorButton("##c", {c[0], c[1], c[2], c[3]}, f | ImGuiColorEditFlags_NoTooltip, {width, ImGui::GetFrameHeight()}))
       ImGui::OpenPopup("pick");
+    if (ImGui::BeginDragDropTarget()) {  // a swatch from the Palette strip
+      if (auto* d = ImGui::AcceptDragDropPayload(IMGUI_PAYLOAD_TYPE_COLOR_4F)) memcpy(&v.c, d->Data, sizeof v.c), changed = true;
+      ImGui::EndDragDropTarget();
+    }
     ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase);
     if (ImGui::BeginPopup("pick")) {
       ImGui::SetNextItemWidth(px(210));

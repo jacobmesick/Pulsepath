@@ -212,6 +212,57 @@ static void midiLearn() {
   Graph h;
   CHECK(h.fromJson(g.toJson()) && h.controls[0].midiNumber == 21 && h.controls[0].midiChannel == 2);
 }
+static void palettes() {
+  Palette p{{1, 0, 0, 1}, {0, 1, 0, 1}, {0, 0, 1, 1}};
+  NEAR(samplePalette(p, 0, 0, true).r, 1, 0);
+  NEAR(samplePalette(p, 1, 0, true).b, 1, 0);
+  NEAR(samplePalette(p, 1, 0, false).b, 1, 0);
+  NEAR(samplePalette(p, 0.25f, 0, true).g, 0.5f, 1e-4);
+  NEAR(samplePalette(p, 0, 4, false).g, 1, 0);    // wraps round
+  NEAR(samplePalette(p, 0, -1, false).b, 1, 0);
+  NEAR(samplePalette(p, 0, 2.5f, true).r, 0.5f, 1e-4);  // last blends into first
+  samplePalette({}, 0.5f, 3, true);
+
+  NamedPalette q;
+  CHECK(readGpl(writeGpl({"My palette", p}), q) && q.name == "My palette" && q.colors.size() == 3 && q.colors[1].g == 1);
+  CHECK(readGpl("GIMP Palette\r\nName: X\r\nColumns: 2\r\n# note\r\n255 128 0 Orange\r\n\r\n  0   0   0\tBlack\r\n", q) && q.colors.size() == 2 && q.name == "X");
+  CHECK(!readGpl("not a palette", q) && !readGpl("", q) && !readGpl("GIMP Palette\n#\n", q));
+
+  // The palette is part of the scene, and nodes read it live.
+  Graph g, h;
+  g.palette = p;
+  Node* n = g.add("palette");
+  FrameContext f;
+  n->in[0].n = 1, g.evaluate(f);
+  CHECK(n->out[0].c.b == 1 && n->out[1].c.r == 1);
+  g.palette[2] = {1, 1, 0, 1}, g.evaluate(f);
+  CHECK(n->out[0].c.r == 1 && n->out[0].c.b == 0);
+  CHECK(h.fromJson(g.toJson()) && h.palette.size() == 3 && h.palette[2].g == 1);
+  CHECK(h.fromJson(R"({"app":"Pulsepath","canvas":[100,100],"nodes":[],"wires":[]})") && h.palette.size() == readyPalettes()[0].colors.size());
+
+  // Which color a click changes.
+  Graph s;
+  int star = placeObject(s, "star", {1, 1, 1, 1}, {1, 1, 1, 1}, 2)->id, rect = placeObject(s, "rect", {1, 1, 1, 1}, {1, 1, 1, 1}, 2)->id;
+  ColorTarget a = colorTarget(s, star), b = colorTarget(s, rect);
+  CHECK(a.node && b.node && a.node != b.node && s.find(a.node)->def->type == "style" && a.fill == 1 && a.outline == 2);
+  CHECK(colorTarget(s, a.node).node == a.node);
+  int layers = s.find(s.links[0].to)->id;
+  for (auto& l : s.links) if (s.find(l.to)->def->type == "layers") layers = l.to;
+  CHECK(!colorTarget(s, layers).node && !colorTarget(s, 0).node);
+  CHECK(colorTarget(s, s.output()->id).fill == 1);  // the background
+  int spin = s.add("transform")->id;  // an effect after the style: found by looking back
+  s.connect(a.node, 0, spin, 0);
+  CHECK(colorTarget(s, spin).node == a.node);
+
+  // Spread gives copies different colors.
+  Graph r;
+  r.palette = p;
+  int src = placeObject(r, "star", {1, 1, 1, 1}, {1, 1, 1, 1}, 2)->id, rep = r.add("radial")->id, spread = r.add("palettespread")->id;
+  r.connect(colorTarget(r, src).node, 0, rep, 0), r.connect(rep, 0, spread, 0);
+  r.evaluate(f);
+  auto& items = r.find(spread)->out[0].s->items;
+  CHECK(items.size() == 12 && items[0].fill.a.r == 1 && items[4].fill.a.g > 0.9f && items[8].fill.a.b > 0.9f);
+}
 static void triggers() {
   Graph g;
   Node* k = g.add("counter");
@@ -242,7 +293,7 @@ static void svg() {
 }
 
 int main() {
-  geometry(), direction(), trimming(), warping(), booleans(), audio(), beatDetection(), graphRules(), everyNodeSurvives(), saveAndLoad(), midiLearn(), triggers(), svg();
+  geometry(), direction(), trimming(), warping(), booleans(), audio(), beatDetection(), graphRules(), everyNodeSurvives(), saveAndLoad(), midiLearn(), palettes(), triggers(), svg();
   printf("%d node types. %d checks, %d failed\n", (int)nodeLibrary().size(), checks, failures);
   return failures != 0;
 }

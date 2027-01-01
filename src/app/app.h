@@ -112,10 +112,14 @@ void drawCanvas(App& a);
 void drawOutputOnly(App& a);
 void drawGraph(App& a);
 void drawProperties(App& a);
+void drawPalette(App& a);
 void drawMenuBar(App& a);
 void handleShortcuts(App& a);
 void arrangePanels(App& a);
+std::string dataFolder();  // where PulsePath keeps its own files on this computer, or empty
 std::string layoutPath();  // where the panel layout is remembered, or empty
+bool writeFile(const std::string& path, const std::string& data);
+std::string readFile(const std::string& path);  // empty when it cannot be read
 
 // file dialogs: native on Windows
 std::string askOpenFile(const char* filterName, const char* extension);

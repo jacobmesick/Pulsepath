@@ -176,6 +176,7 @@ int main(int argc, char** argv) {
         arrangePanels(app);
         drawToolbar(app);
         drawCanvas(app);
+        drawPalette(app);
         drawGraph(app);
         drawProperties(app);
       }

@@ -94,7 +94,7 @@ bool Graph::canConnect(int from, int fp, int to, int tp) const {
   if (!a || !b || a == b || fp < 0 || tp < 0 || fp >= (int)a->out.size() || tp >= (int)b->in.size())
     return false;
   bool sa = a->def->out[fp].type == Type::Shape, sb = b->pin(tp).type == Type::Shape;
-  if (sa != sb) return false;  // numbers and colours convert, shapes do not
+  if (sa != sb) return false;  // numbers and colors convert, shapes do not
   // Would `from` end up depending on itself?
   std::vector<int> stack{to};
   std::set<int> seen;
@@ -162,7 +162,7 @@ void Graph::evaluate(const FrameContext& f) {
     }
     for (auto& v : n->live)  // nodes never have to worry about broken numbers
       v.n = std::isfinite(v.n) ? std::clamp(v.n, -1e6f, 1e6f) : 0.f;
-    n->def->eval(Eval{*n, f});
+    n->def->eval(Eval{*n, f, palette});
   }
   // Buttons fire for a single frame.
   for (auto& n : nodes)
@@ -212,7 +212,7 @@ void Graph::midiMessage(int ch, int num, float v, bool note) {
     if (!n) continue;
     const Pin& p = n->pin(c.pin);
     Value& slot = n->in[c.pin];
-    if (p.type == Type::Color) {  // a knob on a colour turns its hue
+    if (p.type == Type::Color) {  // a knob on a color turns its hue
       float h, s, val;
       toHsv(slot.c, h, s, val);
       slot.c = hsv(v * 0.999f, std::max(s, 0.05f), std::max(val, 0.05f), slot.c.a);
@@ -252,6 +252,8 @@ std::string Graph::toJson() const {
   j["version"] = 1;
   j["canvas"] = {width, height};
   j["bpm"] = bpm;
+  j["palette"] = json::array();
+  for (Color c : palette) j["palette"].push_back(colorJson(c));
   j["nodes"] = json::array();
   for (auto& n : nodes) {
     json k{{"id", n->id}, {"type", n->def->type}, {"pos", {n->pos.x, n->pos.y}}};
@@ -304,6 +306,11 @@ bool Graph::fromJson(const std::string& text, std::string* error) {
     g.width = std::clamp(j.at("canvas").at(0).get<float>(), 16.f, 8192.f);
     g.height = std::clamp(j.at("canvas").at(1).get<float>(), 16.f, 8192.f);
     g.bpm = std::clamp(j.value("bpm", 120.f), 20.f, 400.f);
+    if (j.contains("palette")) {  // scenes from before 0.3 have none and get the standard one
+      g.palette.clear();
+      for (auto& c : j["palette"])
+        if (g.palette.size() < kMaxPalette) g.palette.push_back({c.at(0), c.at(1), c.at(2), c.at(3)});
+    }
     int maxId = 0;
     for (auto& k : j.at("nodes")) {
       Node* n = g.add(k.at("type").get<std::string>(), {k.at("pos").at(0), k.at("pos").at(1)});
@@ -363,6 +370,7 @@ bool Graph::fromJson(const std::string& text, std::string* error) {
 
 // --- building blocks the canvas tools use -------------------------------------
 Node* placeObject(Graph& g, const std::string& type, Color fill, Color stroke, float sw) {
+  if (fill.a <= 0 && stroke.a <= 0) stroke = {1, 1, 1, 1};  // never place something invisible
   Node* out = g.output();
   if (!out) out = g.add("output", {900, 120});
   int outId = out->id;
@@ -394,6 +402,35 @@ Node* placeObject(Graph& g, const std::string& type, Color fill, Color stroke, f
   g.connect(shapeId, 0, styleId, 0);
   g.connect(styleId, 0, layersId, slot);
   return g.find(shapeId);
+}
+
+static ColorTarget ownColors(const Node& n) {
+  ColorTarget t{n.id};
+  for (int i = 0; i < (int)n.def->in.size(); i++)
+    if (n.def->in[i].type == Type::Color) (t.fill < 0 ? t.fill : t.outline) = i;
+  return t;
+}
+ColorTarget colorTarget(const Graph& g, int id) {
+  Node* start = g.find(id);
+  if (!start) return {};
+  if (ColorTarget own = ownColors(*start); own.fill >= 0) return own;
+  // Towards the picture first, then back towards the source. Never past a Layers node,
+  // because what lies beyond it belongs to other shapes too.
+  for (bool down : {true, false}) {
+    std::vector<int> queue{id};
+    for (size_t i = 0; i < queue.size(); i++) {
+      if (g.find(queue[i])->def->type == "layers") continue;
+      for (auto& l : g.links) {
+        if ((down ? l.from : l.to) != queue[i]) continue;
+        Node* n = g.find(down ? l.to : l.from);
+        if (g.find(l.to)->pin(l.toPin).type != Type::Shape || n->def->type == "output") continue;
+        if (std::find(queue.begin(), queue.end(), n->id) != queue.end()) continue;
+        if (ColorTarget t = ownColors(*n); t.fill >= 0) return t;
+        queue.push_back(n->id);
+      }
+    }
+  }
+  return {};
 }
 
 }  // namespace pp
