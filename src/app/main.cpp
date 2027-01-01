@@ -3,9 +3,9 @@
 #include <cstring>
 
 #include "app.h"
+#include "crash_log.h"
 #include "imgui_impl_glfw.h"
 #include "imgui_impl_opengl3.h"
-#include "imgui_internal.h"
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
 #ifdef _WIN32
@@ -67,27 +67,10 @@ static void CALLBACK keepAlive(HWND, UINT, UINT_PTR, DWORD) {
 }
 #endif
 
-static void dockLayout(ImGuiID root) {  // first run: canvas with the nodes beside it
-  ImGui::DockBuilderRemoveNode(root);
-  ImGui::DockBuilderAddNode(root, ImGuiDockNodeFlags_DockSpace);
-  ImGui::DockBuilderSetNodeSize(root, ImGui::GetMainViewport()->WorkSize);
-  float w = ImGui::GetMainViewport()->WorkSize.x;
-  ImGuiID tools, props, nodes, rest = root;
-  tools = ImGui::DockBuilderSplitNode(rest, ImGuiDir_Left, ui::px(46) / w, nullptr, &rest);
-  props = ImGui::DockBuilderSplitNode(rest, ImGuiDir_Right, ui::px(310) / w, nullptr, &rest);
-  nodes = ImGui::DockBuilderSplitNode(rest, ImGuiDir_Right, 0.5f, nullptr, &rest);
-  ImGui::DockBuilderGetNode(tools)->LocalFlags |= (int)ImGuiDockNodeFlags_NoTabBar | (int)ImGuiDockNodeFlags_NoResize;
-  ImGui::DockBuilderDockWindow("Tools", tools);
-  ImGui::DockBuilderDockWindow("Canvas", rest);
-  ImGui::DockBuilderDockWindow("Nodes", nodes);
-  ImGui::DockBuilderDockWindow("Properties", props);
-  ImGui::DockBuilderFinish(root);
-}
-
 int main(int argc, char** argv) {
-  // Automation flags, used by the tests: --test-beat, --frames N, --shot file.png, --size WxH, --output, --empty, --no-spout
+  // Automation flags, used by the tests: --test-beat, --frames N, --shot file.png, --size WxH, --output, --empty, --no-spout, --layout N
   const char* shot = nullptr;
-  int frames = 0, width = 1600, height = 900;
+  int frames = 0, layout = 0, width = 1600, height = 900;
   bool testBeat = false, output = false, empty = false, spout = true;
   std::string openPath, pngPath, svgPath;
   for (int i = 1; i < argc; i++) {
@@ -96,6 +79,7 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[i], "--output")) output = true;
     else if (!strcmp(argv[i], "--empty")) empty = true;
     else if (!strcmp(argv[i], "--no-spout")) spout = false;
+    else if (!strcmp(argv[i], "--layout")) layout = atoi(next());
     else if (!strcmp(argv[i], "--frames")) frames = atoi(next());
     else if (!strcmp(argv[i], "--shot")) shot = next();
     else if (!strcmp(argv[i], "--png")) pngPath = next();
@@ -103,7 +87,9 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[i], "--size")) sscanf(next(), "%dx%d", &width, &height);
     else openPath = argv[i];
   }
-  glfwSetErrorCallback([](int, const char* m) { fprintf(stderr, "GLFW: %s\n", m); });
+  crashlog::start(frames > 0);
+  crashlog::note("%s, built " __DATE__, kAppName);
+  glfwSetErrorCallback([](int, const char* m) { crashlog::note("GLFW: %s", m); });
   if (!glfwInit()) return fail("The window system could not start."), 1;
   GLFWwindow* window = nullptr;
   for (auto [major, minor] : {std::pair{4, 6}, {4, 5}, {4, 2}}) {
@@ -119,15 +105,24 @@ int main(int argc, char** argv) {
   glfwSwapInterval(frames ? 0 : 1);
 
   {
+    auto glText = [](unsigned name) {
+      auto get = (const unsigned char* (*)(unsigned))glfwGetProcAddress("glGetString");
+      auto* t = get ? (const char*)get(name) : nullptr;
+      return t ? t : "?";
+    };
+    crashlog::note("graphics: %s, %s, OpenGL %s", glText(0x1F00), glText(0x1F01), glText(0x1F02));
     App app;
+    crashlog::note("starting the drawing engine");
     if (!app.renderer.init([](const char* n) { return (void*)glfwGetProcAddress(n); })) return fail(app.renderer.error()), 1;
+    crashlog::note("starting the interface");
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     auto& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable | ImGuiConfigFlags_NavEnableKeyboard * 0;
     io.ConfigWindowsMoveFromTitleBarOnly = true;
-    io.ConfigDockingWithShift = true;
-    io.IniFilename = nullptr;
+    // Remember where the panels are. Automated runs always start from the standard layout.
+    static const std::string layoutFile = frames ? "" : layoutPath();
+    io.IniFilename = layoutFile.empty() ? nullptr : layoutFile.c_str();
     float sx = 1, sy = 1;
     glfwGetWindowContentScale(window, &sx, &sy);
     ui::applyTheme(std::clamp(sx, 1.f, 4.f));
@@ -138,24 +133,33 @@ int main(int argc, char** argv) {
     if (!openPath.empty()) app.open(openPath);
     app.outputOnly = output;
     app.spoutOn = spout;
+    if (layout > 0 && layout <= (int)Layout::Count) app.wantLayout = (Layout)(layout - 1);
+    crashlog::note("looking for sound sources");
     app.sources = app.capture.sources();
+    for (auto& s : app.sources) crashlog::note("  %s", s.name.c_str());
+    crashlog::note("starting sound");
     if (testBeat || !app.capture.start(app.sources.front())) {
       std::string why = app.capture.error();
       app.capture.start(app.sources.back());
       if (!testBeat) app.say(why + " Using the test beat instead.");
     }
 
+    crashlog::note("sound: %s", app.capture.current().name.c_str());
     Engine eng{app, frames > 0};
 #ifdef _WIN32
     engine = &eng;
     if (!frames) SetTimer(glfwGetWin32Window(window), 1, 10, keepAlive);
 #endif
-    bool wasOutput = false;
+    bool wasOutput = false, f0 = true;
     int px_ = 0, py_ = 0, pw = width, ph = height, n = 0;
     std::string title;
     while (!glfwWindowShouldClose(window) && (!frames || n++ < frames)) {
+      bool first = f0;
+      f0 = false;
       glfwPollEvents();
+      if (first) crashlog::note("first picture: animating and sending");
       eng.step();
+      if (first) crashlog::note("first picture: drawing the window");
       if (glfwGetWindowAttrib(window, GLFW_ICONIFIED)) {  // nothing to draw, but keep sending
         std::this_thread::sleep_for(std::chrono::milliseconds(15));
         continue;
@@ -169,9 +173,7 @@ int main(int argc, char** argv) {
       if (app.outputOnly) drawOutputOnly(app);
       else {
         drawMenuBar(app);
-        ImGuiID dock = ImGui::GetID("dock");
-        if (!ImGui::DockBuilderGetNode(dock)) dockLayout(dock);
-        ImGui::DockSpaceOverViewport(dock, nullptr, ImGuiDockNodeFlags_NoUndocking);
+        arrangePanels(app);
         drawToolbar(app);
         drawCanvas(app);
         drawGraph(app);
@@ -209,6 +211,7 @@ int main(int argc, char** argv) {
       ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
       if (shot && n == frames) saveWindowPng(shot, w, h);
       glfwSwapBuffers(window);
+      if (first) crashlog::note("running");
     }
     if (!pngPath.empty()) app.exportPng(pngPath);
     if (!svgPath.empty()) app.exportSvgFile(svgPath);
@@ -223,5 +226,6 @@ int main(int argc, char** argv) {
     ImGui::DestroyContext();
   }
   glfwTerminate();
+  crashlog::note("closed normally");
   return 0;
 }

@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <complex>
 #include <vector>
 
 namespace pp {
@@ -30,6 +31,7 @@ class AudioAnalyzer {
 
  private:
   AudioFrame out_;
+  std::vector<std::complex<float>> fft_;  // work space
   float peak_ = 0, prevBass_ = 0, fluxAvg_ = 0, sinceBeat_ = 1;
 };
 

@@ -242,6 +242,15 @@ void drawMenuBar(App& a) {
     ImGui::EndMenu();
   }
   if (ImGui::BeginMenu("View")) {
+    if (ImGui::BeginMenu("Layout")) {
+      if (ImGui::MenuItem("Nodes beside the canvas", "Ctrl+1")) a.wantLayout = Layout::Beside;
+      if (ImGui::MenuItem("Nodes below the canvas", "Ctrl+2")) a.wantLayout = Layout::Below;
+      if (ImGui::MenuItem("Large canvas, the rest at the side", "Ctrl+3")) a.wantLayout = Layout::Stacked;
+      ImGui::Separator();
+      ImGui::TextDisabled("Or drag a panel by its name to put it anywhere.");
+      ImGui::EndMenu();
+    }
+    ImGui::Separator();
     if (ImGui::MenuItem("Fit canvas", "Ctrl+0")) a.fitCanvas = true;
     if (ImGui::MenuItem("Show all nodes")) a.fitGraph = true;
     if (ImGui::MenuItem("Output only", "F11")) a.outputOnly = true;
@@ -314,6 +323,8 @@ void handleShortcuts(App& a) {
     if (key(ImGuiKey_S)) io.KeyShift ? saveAs(a) : saveNow(a);
     if (key(ImGuiKey_C) && io.KeyShift) a.convertToPath();
     if (key(ImGuiKey_0)) a.fitCanvas = true;
+    for (int i = 0; i < (int)Layout::Count; i++)
+      if (key((ImGuiKey)(ImGuiKey_1 + i))) a.wantLayout = (Layout)i;
     if (key(ImGuiKey_E))
       if (auto f = askSaveFile("SVG drawing", "svg"); !f.empty()) a.exportSvgFile(f);
     return;

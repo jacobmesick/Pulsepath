@@ -17,6 +17,8 @@ inline constexpr const char* kSceneExtension = "pulse";
 
 enum class Tool { Select, Node, Pen, Rect, Ellipse, Polygon, Star, Hand };
 
+enum class Layout { Beside, Below, Stacked, Count };  // where the nodes go; Count means "leave it"
+
 struct App {
   Graph graph;
   FrameContext frame;
@@ -41,6 +43,8 @@ struct App {
   Contour pen;  // the path being drawn
   std::set<std::pair<int, int>> anchors;  // selected (contour, anchor)
   bool outputOnly = false;
+
+  Layout wantLayout = Layout::Count;  // set to rearrange the panels on the next frame
 
   // live output to other programs
   SpoutOutput spout;
@@ -110,6 +114,8 @@ void drawGraph(App& a);
 void drawProperties(App& a);
 void drawMenuBar(App& a);
 void handleShortcuts(App& a);
+void arrangePanels(App& a);
+std::string layoutPath();  // where the panel layout is remembered, or empty
 
 // file dialogs: native on Windows
 std::string askOpenFile(const char* filterName, const char* extension);
