@@ -1,0 +1,399 @@
+#include "graph.h"
+
+#include <algorithm>
+#include <chrono>
+#include <map>
+#include <set>
+
+#include "nlohmann/json.hpp"
+
+namespace pp {
+using json = nlohmann::json;
+
+Value Value::as(Type t) const {
+  if (t == type) return *this;
+  if (t == Type::Color && type == Type::Number) {
+    float v = clamp01(n);
+    return Color{v, v, v, 1};
+  }
+  if (t == Type::Number && type == Type::Color) return 0.2126f * c.r + 0.7152f * c.g + 0.0722f * c.b;
+  if (t == Type::Shape) return ShapePtr{};
+  return 0.f;
+}
+
+static const Shape kEmpty;
+static const ShapePtr kEmptyPtr = std::make_shared<Shape>();
+float Eval::num(int i) const { return node.live[i].n; }
+int Eval::integer(int i) const { return (int)std::lround(std::clamp(num(i), -1e6f, 1e6f)); }
+bool Eval::on(int i) const { return num(i) >= 0.5f; }
+Color Eval::col(int i) const { return node.live[i].c; }
+ShapePtr Eval::shapePtr(int i) const { return node.live[i].s ? node.live[i].s : kEmptyPtr; }
+const Shape& Eval::shape(int i) const { return node.live[i].s ? *node.live[i].s : kEmpty; }
+float& Eval::state(int i) const {
+  return node.state.at(i);  // fixed size, so references stay valid
+}
+void Eval::out(int i, Value v) const {
+  if (v.type == Type::Number && !std::isfinite(v.n)) v.n = 0;  // never let NaN spread
+  node.out[i] = std::move(v);
+}
+
+int Node::inputIndex(const std::string& s) const {
+  for (size_t i = 0; i < def->in.size(); i++)
+    if (def->in[i].name == s) return (int)i;
+  return -1;
+}
+
+static Value defaultFor(const Pin& p) {
+  if (p.type == Type::Number) return p.def;
+  if (p.type == Type::Color) return p.color;
+  return ShapePtr{};
+}
+
+Node* Graph::add(const std::string& type, Vec2 pos) {
+  const NodeDef* d = findNodeDef(type);
+  if (!d) return nullptr;
+  auto n = std::make_unique<Node>();
+  n->id = nextId_++;
+  n->def = d;
+  n->pos = pos;
+  for (auto& p : d->in) n->in.push_back(defaultFor(p));
+  n->live = n->in;
+  n->state.assign(kSpectrumBands + 8, 0.f);
+  for (auto& p : d->out) n->out.push_back(defaultFor(p));
+  nodes.push_back(std::move(n));
+  return nodes.back().get();
+}
+Node* Graph::find(int id) const {
+  for (auto& n : nodes)
+    if (n->id == id) return n.get();
+  return nullptr;
+}
+Node* Graph::output() const {
+  for (auto& n : nodes)
+    if (n->def->type == "output") return n.get();
+  return nullptr;
+}
+void Graph::remove(int id) {
+  std::vector<int> touched;
+  for (auto& l : links)
+    if (l.from == id) touched.push_back(l.to);
+  std::erase_if(links, [&](const Link& l) { return l.from == id || l.to == id; });
+  std::erase_if(controls, [&](const Control& c) { return c.node == id; });
+  std::erase_if(nodes, [&](auto& n) { return n->id == id; });
+  learning = -1;
+  for (int t : touched)
+    if (Node* n = find(t)) normalizeRepeats(*n);
+}
+const Link* Graph::linkInto(int to, int pin) const {
+  for (auto& l : links)
+    if (l.to == to && l.toPin == pin) return &l;
+  return nullptr;
+}
+bool Graph::canConnect(int from, int fp, int to, int tp) const {
+  Node *a = find(from), *b = find(to);
+  if (!a || !b || a == b || fp < 0 || tp < 0 || fp >= (int)a->out.size() || tp >= (int)b->in.size())
+    return false;
+  bool sa = a->def->out[fp].type == Type::Shape, sb = b->pin(tp).type == Type::Shape;
+  if (sa != sb) return false;  // numbers and colours convert, shapes do not
+  // Would `from` end up depending on itself?
+  std::vector<int> stack{to};
+  std::set<int> seen;
+  while (!stack.empty()) {
+    int n = stack.back();
+    stack.pop_back();
+    if (n == from) return false;
+    if (!seen.insert(n).second) continue;
+    for (auto& l : links)
+      if (l.from == n) stack.push_back(l.to);
+  }
+  return true;
+}
+// Keeps exactly one free slot at the end of a growing input list.
+void Graph::normalizeRepeats(Node& n) {
+  if (n.def->in.empty() || !n.def->in.back().repeats) return;
+  int first = (int)n.def->in.size() - 1, next = first;
+  std::vector<Link*> in;
+  for (auto& l : links)
+    if (l.to == n.id && l.toPin >= first) in.push_back(&l);
+  std::sort(in.begin(), in.end(), [](Link* a, Link* b) { return a->toPin < b->toPin; });
+  for (Link* l : in) l->toPin = next++;
+  n.in.resize(next + 1, defaultFor(n.def->in.back()));
+  n.live.resize(next + 1, defaultFor(n.def->in.back()));
+}
+bool Graph::connect(int from, int fp, int to, int tp) {
+  if (!canConnect(from, fp, to, tp)) return false;
+  std::erase_if(links, [&](const Link& l) { return l.to == to && l.toPin == tp; });
+  links.push_back({from, fp, to, tp});
+  normalizeRepeats(*find(to));
+  return true;
+}
+void Graph::disconnect(int to, int tp) {
+  std::erase_if(links, [&](const Link& l) { return l.to == to && l.toPin == tp; });
+  if (Node* n = find(to)) normalizeRepeats(*n);
+}
+
+std::vector<Node*> Graph::order() const {
+  std::map<int, int> waiting;
+  std::multimap<int, int> feeds;
+  for (auto& n : nodes) waiting[n->id] = 0;
+  for (auto& l : links) waiting[l.to]++, feeds.insert({l.from, l.to});
+  std::vector<Node*> out;
+  for (auto& n : nodes)
+    if (!waiting[n->id]) out.push_back(n.get());
+  for (size_t i = 0; i < out.size(); i++) {
+    auto [a, b] = feeds.equal_range(out[i]->id);
+    for (; a != b; ++a)
+      if (--waiting[a->second] == 0) out.push_back(find(a->second));
+  }
+  return out;
+}
+
+void Graph::evaluate(const FrameContext& f) {
+  auto t0 = std::chrono::steady_clock::now();
+  stepControls(f.dt);
+  std::multimap<int, const Link*> into;
+  for (auto& l : links) into.insert({l.to, &l});
+  for (Node* n : order()) {
+    for (size_t i = 0; i < n->in.size(); i++) n->live[i] = n->in[i];
+    auto [a, b] = into.equal_range(n->id);
+    for (; a != b; ++a) {
+      const Link& l = *a->second;
+      if (Node* src = find(l.from)) n->live[l.toPin] = src->out[l.fromPin].as(n->pin(l.toPin).type);
+    }
+    for (auto& v : n->live)  // nodes never have to worry about broken numbers
+      v.n = std::isfinite(v.n) ? std::clamp(v.n, -1e6f, 1e6f) : 0.f;
+    n->def->eval(Eval{*n, f});
+  }
+  // Buttons fire for a single frame.
+  for (auto& n : nodes)
+    for (size_t i = 0; i < n->in.size(); i++)
+      if (n->pin((int)i).kind == Pin::Button) n->in[i].n = 0;
+  evalMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+ShapePtr Graph::result() const {
+  Node* o = output();
+  return o && o->live[0].s ? o->live[0].s : kEmptyPtr;
+}
+Color Graph::background() const {
+  Node* o = output();
+  return o ? o->live[1].c : Color{0, 0, 0, 1};
+}
+
+// --- Properties panel ----------------------------------------------------
+Control* Graph::controlFor(int node, int pin) {
+  for (auto& c : controls)
+    if (c.node == node && c.pin == pin) return &c;
+  return nullptr;
+}
+Control* Graph::expose(int node, int pin) {
+  if (Control* c = controlFor(node, pin)) return c;
+  Node* n = find(node);
+  if (!n || pin < 0 || pin >= (int)n->in.size() || n->pin(pin).type == Type::Shape) return nullptr;
+  Control c;
+  c.node = node, c.pin = pin;
+  c.label = n->title() + " " + n->pin(pin).name;
+  c.min = n->pin(pin).min, c.max = n->pin(pin).max;
+  controls.push_back(c);
+  return &controls.back();
+}
+void Graph::unexpose(int node, int pin) {
+  std::erase_if(controls, [&](const Control& c) { return c.node == node && c.pin == pin; });
+  learning = -1;
+}
+void Graph::midiMessage(int ch, int num, float v, bool note) {
+  if (learning >= 0 && learning < (int)controls.size() && (!note || v > 0)) {
+    Control& c = controls[learning];
+    c.midiChannel = ch, c.midiNumber = num, c.midiNote = note;
+    learning = -1;
+  }
+  for (auto& c : controls) {
+    if (c.midiNumber != num || c.midiChannel != ch || c.midiNote != note) continue;
+    Node* n = find(c.node);
+    if (!n) continue;
+    const Pin& p = n->pin(c.pin);
+    Value& slot = n->in[c.pin];
+    if (p.type == Type::Color) {  // a knob on a colour turns its hue
+      float h, s, val;
+      toHsv(slot.c, h, s, val);
+      slot.c = hsv(v * 0.999f, std::max(s, 0.05f), std::max(val, 0.05f), slot.c.a);
+      continue;
+    }
+    bool press = note && v > 0;
+    if (p.kind == Pin::Button) {
+      if (press || (!note && v >= 0.5f)) slot.n = 1;
+    } else if (p.kind == Pin::Toggle) {
+      if (note) { if (press) slot.n = slot.n >= 0.5f ? 0.f : 1.f; }
+      else slot.n = v >= 0.5f;
+    } else if (p.kind == Pin::Choice || p.kind == Pin::Int) {
+      if (!note || press) slot.n = std::round(lerp(c.min, c.max, v));
+    } else {
+      c.target = lerp(c.min, c.max, v);
+      c.gliding = true;
+    }
+  }
+}
+void Graph::stepControls(float dt) {
+  for (auto& c : controls) {
+    if (!c.gliding) continue;
+    Node* n = find(c.node);
+    if (!n) continue;
+    float& v = n->in[c.pin].n;
+    float k = c.glide > 0.001f ? 1 - std::exp(-dt / c.glide) : 1;
+    v += (c.target - v) * k;
+    if (std::fabs(c.target - v) <= 1e-4f * std::max(1e-3f, std::fabs(c.max - c.min))) v = c.target, c.gliding = false;
+  }
+}
+
+// --- files -----------------------------------------------------------------
+static json colorJson(Color c) { return json::array({c.r, c.g, c.b, c.a}); }
+std::string Graph::toJson() const {
+  json j;
+  j["app"] = "Pulsepath";
+  j["version"] = 1;
+  j["canvas"] = {width, height};
+  j["bpm"] = bpm;
+  j["nodes"] = json::array();
+  for (auto& n : nodes) {
+    json k{{"id", n->id}, {"type", n->def->type}, {"pos", {n->pos.x, n->pos.y}}};
+    if (!n->name.empty()) k["name"] = n->name;
+    if (n->collapsed) k["collapsed"] = true;
+    json v = json::object();
+    for (size_t i = 0; i < n->def->in.size(); i++) {
+      const Pin& p = n->def->in[i];
+      if (p.type == Type::Number && p.kind != Pin::Button) v[p.name] = n->in[i].n;
+      if (p.type == Type::Color) v[p.name] = colorJson(n->in[i].c);
+    }
+    k["values"] = v;
+    if (!n->path.empty()) {
+      json pj = json::array();
+      for (auto& c : n->path) {
+        json a = json::array();
+        for (auto& q : c.pts) a.push_back({q.p.x, q.p.y, q.in.x, q.in.y, q.out.x, q.out.y});
+        pj.push_back({{"closed", c.closed}, {"anchors", a}});
+      }
+      k["path"] = pj;
+    }
+    j["nodes"].push_back(k);
+  }
+  j["wires"] = json::array();
+  auto sorted = links;  // growing inputs are reloaded in this order
+  std::sort(sorted.begin(), sorted.end(), [](const Link& a, const Link& b) {
+    return a.to != b.to ? a.to < b.to : a.toPin < b.toPin;
+  });
+  for (auto& l : sorted) {
+    Node *a = find(l.from), *b = find(l.to);
+    json w{{"from", l.from}, {"out", a->def->out[l.fromPin].name}, {"to", l.to}, {"in", b->pin(l.toPin).name}};
+    if (b->pin(l.toPin).repeats) w["slot"] = l.toPin - (int)b->def->in.size() + 1;
+    j["wires"].push_back(w);
+  }
+  j["panel"] = json::array();
+  for (auto& c : controls) {
+    Node* n = find(c.node);
+    j["panel"].push_back({{"node", c.node}, {"in", n->pin(c.pin).name}, {"label", c.label},
+                          {"min", c.min}, {"max", c.max}, {"glide", c.glide},
+                          {"midi", {{"channel", c.midiChannel}, {"number", c.midiNumber}, {"note", c.midiNote}}}});
+  }
+  return j.dump(1);
+}
+
+bool Graph::fromJson(const std::string& text, std::string* error) {
+  try {
+    json j = json::parse(text);
+    if (j.value("app", "") != "Pulsepath") throw std::runtime_error("This is not a Pulsepath scene.");
+    Graph g;
+    g.width = std::clamp(j.at("canvas").at(0).get<float>(), 16.f, 8192.f);
+    g.height = std::clamp(j.at("canvas").at(1).get<float>(), 16.f, 8192.f);
+    g.bpm = std::clamp(j.value("bpm", 120.f), 20.f, 400.f);
+    int maxId = 0;
+    for (auto& k : j.at("nodes")) {
+      Node* n = g.add(k.at("type").get<std::string>(), {k.at("pos").at(0), k.at("pos").at(1)});
+      if (!n) continue;  // made by a newer version: skip it, keep the rest
+      n->id = k.at("id");
+      maxId = std::max(maxId, n->id);
+      n->name = k.value("name", "");
+      n->collapsed = k.value("collapsed", false);
+      for (auto& [key, v] : k.at("values").items()) {
+        int i = n->inputIndex(key);
+        if (i < 0) continue;
+        if (v.is_array()) n->in[i] = Value(Color{v.at(0), v.at(1), v.at(2), v.at(3)});
+        else n->in[i].n = v.get<float>();
+      }
+      if (k.contains("path"))
+        for (auto& c : k["path"]) {
+          Contour o;
+          o.closed = c.at("closed");
+          for (auto& q : c.at("anchors"))
+            o.pts.push_back({{q.at(0), q.at(1)}, {q.at(2), q.at(3)}, {q.at(4), q.at(5)}});
+          n->path.push_back(o);
+        }
+      // Keep running state (LFO phase, smoothing) across undo.
+      if (Node* old = find(n->id); old && old->def == n->def) n->state = old->state;
+    }
+    g.nextId_ = maxId + 1;
+    for (auto& w : j.at("wires")) {
+      Node *a = g.find(w.at("from")), *b = g.find(w.at("to"));
+      if (!a || !b) continue;
+      int fp = -1, tp = b->inputIndex(w.at("in"));
+      for (size_t i = 0; i < a->def->out.size(); i++)
+        if (a->def->out[i].name == w.at("out").get<std::string>()) fp = (int)i;
+      if (tp >= 0 && b->pin(tp).repeats) tp = (int)b->in.size() - 1;  // stored in order
+      g.connect(a->id, fp, b->id, tp);
+    }
+    for (auto& c : j.value("panel", json::array())) {
+      Node* n = g.find(c.at("node"));
+      if (!n) continue;
+      Control* k = g.expose(n->id, n->inputIndex(c.at("in")));
+      if (!k) continue;
+      k->label = c.value("label", k->label);
+      k->min = c.value("min", k->min), k->max = c.value("max", k->max);
+      k->glide = c.value("glide", k->glide);
+      if (c.contains("midi")) {
+        k->midiChannel = c["midi"].value("channel", -1);
+        k->midiNumber = c["midi"].value("number", -1);
+        k->midiNote = c["midi"].value("note", false);
+      }
+    }
+    *this = std::move(g);
+    return true;
+  } catch (const std::exception& e) {
+    if (error) *error = e.what();
+    return false;
+  }
+}
+
+// --- building blocks the canvas tools use -------------------------------------
+Node* placeObject(Graph& g, const std::string& type, Color fill, Color stroke, float sw) {
+  Node* out = g.output();
+  if (!out) out = g.add("output", {900, 120});
+  int outId = out->id;
+  int layersId = 0;
+  if (auto* l = g.linkInto(outId, 0)) {
+    Node* up = g.find(l->from);
+    if (up->def->type == "layers") layersId = up->id;
+    else {  // something else feeds the output: put a Layers node in between
+      Link old = *l;
+      layersId = g.add("layers", out->pos - Vec2{230, 0})->id;
+      g.connect(old.from, old.fromPin, layersId, 0);
+      g.connect(layersId, 0, outId, 0);
+    }
+  } else {
+    layersId = g.add("layers", out->pos - Vec2{230, 0})->id;
+    g.connect(layersId, 0, outId, 0);
+  }
+  Node* layers = g.find(layersId);
+  int slot = (int)layers->in.size() - 1;
+  // Below everything already in the graph, so new nodes never overlap.
+  float y = layers->pos.y;
+  if (slot > 0)
+    for (auto& n : g.nodes) y = std::max(y, n->pos.y + 40 + 26.f * (n->in.size() + n->out.size()));
+  Vec2 base{layers->pos.x, y};
+  Node* style = g.add("style", base - Vec2{250, 0});
+  style->in[1].c = fill, style->in[2].c = stroke, style->in[3].n = sw;
+  int styleId = style->id;
+  int shapeId = g.add(type, base - Vec2{500, 0})->id;
+  g.connect(shapeId, 0, styleId, 0);
+  g.connect(styleId, 0, layersId, slot);
+  return g.find(shapeId);
+}
+
+}  // namespace pp
