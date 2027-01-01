@@ -75,12 +75,47 @@ const AudioFrame& AudioAnalyzer::process(const float* x, int rate, float dt) {
   // Peak magnitude per band. Music falls off towards the treble, so tilt it up
   // (about 3 dB per octave); otherwise high bands would barely move.
   std::array<float, kSpectrumBands> raw;
-  float loudest = 0;
   for (int b = 0; b < kSpectrumBands; b++) {
     float f0 = bandFrequency((float)b), f1 = bandFrequency(b + 1.f);
     float m = std::max(mag(f0 / hzPerBin), mag((f0 + f1) / 2 / hzPerBin));
     for (int i = (int)std::ceil(f0 / hzPerBin); i < f1 / hzPerBin; i++) m = std::max(m, mag((float)i));
-    raw[b] = m * std::sqrt(std::max(f0, 60.f) / 60.f);
+    raw[b] = m;
+  }
+  levels(raw, dt);
+  out_.level = std::clamp(rms * (autoLevel ? out_.autoGain * 0.6f : gain * 2), 0.f, 1.f);
+  out_.waveform.assign(x + kFftSize / 2, x + kFftSize);
+  beat(dt);
+  return out_;
+}
+
+const AudioFrame& AudioAnalyzer::processBands(const float* bands, float dt) {
+  std::array<float, kSpectrumBands> raw;
+  float power = 0;
+  for (int b = 0; b < kSpectrumBands; b++) {
+    raw[b] = std::isfinite(bands[b]) ? std::max(0.f, bands[b]) : 0;
+    power += raw[b] * raw[b];
+  }
+  levels(raw, dt);
+  out_.level = std::clamp(std::sqrt(power) * 0.3f * (autoLevel ? out_.autoGain : gain * 2), 0.f, 1.f);
+  // There are no samples to show, so draw a wave with the same mix of low and high.
+  constexpr int kSamples = kFftSize / 2, kVoices = 16;
+  waveTime_ += dt;
+  out_.waveform.assign(kSamples, 0);
+  for (int v = 0; v < kVoices; v++) {
+    const int b = v * 3;
+    const float amp = out_.spectrum[b] * out_.spectrum[b] * 0.25f;
+    if (amp < 0.002f) continue;
+    const double turns = bandFrequency(b + 0.5f) / 48000.0, phase = std::fmod(waveTime_ * (1.3 + v * 0.37), 1.0);
+    for (int i = 0; i < kSamples; i++) out_.waveform[i] += amp * (float)std::sin(6.283185307 * (phase + turns * i));
+  }
+  beat(dt);
+  return out_;
+}
+
+void AudioAnalyzer::levels(std::array<float, kSpectrumBands>& raw, float dt) {
+  float loudest = 0;
+  for (int b = 0; b < kSpectrumBands; b++) {
+    raw[b] *= std::sqrt(std::max(bandFrequency((float)b), 60.f) / 60.f);
     loudest = std::max(loudest, raw[b]);
   }
   // Auto level: streaming apps and volume sliders vary wildly, so scale by a
@@ -94,9 +129,9 @@ const AudioFrame& AudioAnalyzer::process(const float* x, int rate, float dt) {
   out_.bass = out_.band(30, 150);
   out_.mid = out_.band(250, 2500);
   out_.treble = out_.band(4000, 14000);
-  out_.level = std::clamp(rms * (autoLevel ? g * 0.6f : gain * 2), 0.f, 1.f);
-  out_.waveform.assign(x + kFftSize / 2, x + kFftSize);
+}
 
+void AudioAnalyzer::beat(float dt) {
   // Beat: a jump in bass well above the recent average of such jumps. Rates are
   // per second so the result does not depend on the frame rate.
   float flux = dt > 0 ? std::max(0.f, out_.bass - prevBass_) / dt : 0;
@@ -106,7 +141,6 @@ const AudioFrame& AudioAnalyzer::process(const float* x, int rate, float dt) {
   fluxAvg_ += (flux - fluxAvg_) * std::min(1.f, dt / 0.6f);
   if (out_.beat) sinceBeat_ = 0, out_.beatPulse = 1;
   else out_.beatPulse *= std::exp(-dt / 0.15f);
-  return out_;
 }
 
 }  // namespace pp

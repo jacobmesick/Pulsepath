@@ -6,6 +6,7 @@
 #include "core/arrange.h"
 #include "core/graph.h"
 #include "core/replay.h"
+#include "core/wallpaper.h"
 using namespace pp;
 
 static int failures = 0, checks = 0;
@@ -360,6 +361,39 @@ static void arranging() {
     if (it.source == bar) ring.add(bounds(it.path).min), ring.add(bounds(it.path).max);
   CHECK(r.placed == 1 && std::fabs(ring.min.x) < 1 && ring.size().x > 800);
 }
+static void wallpaper() {
+  Graph g = starterScene();
+  auto f = wallpaperFiles(g, "A \"quoted\" <name>", "ENGINE");
+  CHECK(f.size() == 4 && f["engine.js"] == "ENGINE" && f["index.html"].find("&lt;name>") != std::string::npos);
+  const std::string& p = f["project.json"];
+  CHECK(p.find("\"supportsaudioprocessing\": true") != std::string::npos && p.find("A \\\"quoted\\\"") != std::string::npos);
+  CHECK(!g.controls.empty());
+  for (auto& c : g.controls) CHECK(p.find("\"" + wallpaperKey(c) + "\"") != std::string::npos && p.find("\"" + c.label + "\"") != std::string::npos);
+
+  // A spectrum alone must give much the same music as the samples it came from.
+  AudioAnalyzer full, bands;
+  float sum[2][4] = {};
+  int beats[2] = {};
+  std::vector<float> x(kFftSize);
+  double t = 0;
+  for (int i = 0; i < 1200; i++, t += 1 / 60.) {
+    for (int k = 0; k < kFftSize; k++) {
+      double s = t + (k - kFftSize) / 48000.0, since = s < 0 ? 9 : std::fmod(s, 0.5);
+      x[k] = (float)(0.6 * std::sin(6.2832 * 60 * since) * std::exp(-since * 14) + 0.08 * std::sin(6.2832 * 440 * s) + 0.03 * std::sin(6.2832 * 6000 * s));
+    }
+    auto& a = full.process(x.data(), 48000, 1 / 60.f);
+    float raw[kSpectrumBands];  // undo what the analyzer does on top of the bare loudness
+    for (int b = 0; b < kSpectrumBands; b++) raw[b] = std::pow(a.spectrum[b], 1 / 0.7f) / std::sqrt(std::max(bandFrequency((float)b), 60.f) / 60.f) * 0.3f;
+    auto& c = bands.processBands(raw, 1 / 60.f);
+    int w = 0;
+    for (auto* q : {&a, &c}) sum[w][0] += q->bass, sum[w][1] += q->mid, sum[w][2] += q->treble, sum[w][3] += q->level, beats[w++] += q->beat;
+  }
+  printf("  spectrum only: bass %.2f %.2f  mid %.2f %.2f  treble %.2f %.2f  level %.2f %.2f  beats %d %d\n", sum[0][0] / 1200, sum[1][0] / 1200, sum[0][1] / 1200,
+         sum[1][1] / 1200, sum[0][2] / 1200, sum[1][2] / 1200, sum[0][3] / 1200, sum[1][3] / 1200, beats[0], beats[1]);
+  CHECK(std::abs(beats[0] - beats[1]) <= 2 && beats[0] > 35);
+  for (int k = 0; k < 4; k++) CHECK(sum[1][k] > sum[0][k] * 0.5f && sum[1][k] < sum[0][k] * 2);
+  CHECK(bands.frame().waveform.size() == full.frame().waveform.size());
+}
 static void grouping() {
   Graph g = starterScene();
   FrameContext f;
@@ -488,7 +522,7 @@ static void svg() {
 }
 
 int main() {
-  geometry(), direction(), trimming(), warping(), booleans(), audio(), beatDetection(), graphRules(), everyNodeSurvives(), saveAndLoad(), midiLearn(), decimals(), replay(), grouping(), arranging(), palettes(), triggers(), svg();
+  geometry(), direction(), trimming(), warping(), booleans(), audio(), beatDetection(), graphRules(), everyNodeSurvives(), saveAndLoad(), midiLearn(), decimals(), replay(), grouping(), arranging(), wallpaper(), palettes(), triggers(), svg();
   printf("%d node types. %d checks, %d failed\n", (int)nodeLibrary().size(), checks, failures);
   return failures != 0;
 }

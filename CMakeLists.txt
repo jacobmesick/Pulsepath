@@ -43,6 +43,12 @@ add_custom_command(OUTPUT "${FONT_HEADER}"
   COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/cmake/embed.py" "${CMAKE_SOURCE_DIR}/assets/IBMPlexSansCondensed-Medium.ttf" "${FONT_HEADER}" font_data
   DEPENDS cmake/embed.py assets/IBMPlexSansCondensed-Medium.ttf)
 
+set(WALLPAPER_HEADER "${CMAKE_BINARY_DIR}/gen/wallpaper_engine_js.h")
+add_custom_command(OUTPUT "${WALLPAPER_HEADER}"
+  COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/cmake/embed.py" "${CMAKE_SOURCE_DIR}/assets/wallpaper/engine.js" "${WALLPAPER_HEADER}" wallpaper_engine_js
+  DEPENDS cmake/embed.py assets/wallpaper/engine.js)
+add_test(NAME wallpaper_player_is_current COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/wallpaper_engine_js.py" check)
+
 set(IMGUI "${imgui_DIR_}")
 add_library(thirdparty STATIC
   ${IMGUI}/imgui.cpp ${IMGUI}/imgui_draw.cpp ${IMGUI}/imgui_tables.cpp ${IMGUI}/imgui_widgets.cpp
@@ -77,11 +83,11 @@ if(WIN32)
 endif()
 
 file(GLOB app_src CONFIGURE_DEPENDS src/app/*.cpp src/app/*.h src/io/*.cpp src/io/*.h)
-add_executable(PulsePath WIN32 ${app_src} "${FONT_HEADER}")
+add_executable(PulsePath WIN32 ${app_src} "${FONT_HEADER}" "${WALLPAPER_HEADER}")
 target_include_directories(PulsePath PRIVATE src src/app "${CMAKE_BINARY_DIR}/gen")
 target_link_libraries(PulsePath PRIVATE pulsepath_core thirdparty)
 if(WIN32)
-  target_link_libraries(PulsePath PRIVATE spout mfuuid strmiids ole32 uuid shell32)
+  target_link_libraries(PulsePath PRIVATE spout mfuuid strmiids ole32 uuid shell32 advapi32)
 endif()
 if(MSVC)
   target_sources(PulsePath PRIVATE assets/app.manifest)

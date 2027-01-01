@@ -1,0 +1,75 @@
+// The node engine as it runs inside a wallpaper: the same src/core, built for the browser.
+// Each frame it fills a list of numbers that player.js draws.
+#include <emscripten/emscripten.h>
+
+#include <algorithm>
+
+#include "core/audio_analysis.h"
+#include "core/graph.h"
+
+using namespace pp;
+static Graph graph;
+static FrameContext frame;
+static AudioAnalyzer analyzer;
+static float heard[128], bands[kSpectrumBands];
+static std::vector<float> list;
+
+static void put(Color c) { list.insert(list.end(), {clamp01(c.r), clamp01(c.g), clamp01(c.b), clamp01(c.a)}); }
+static void put(const Paint& p, const Rect& r) {
+  GradientLine l = p.kind == Paint::Linear || p.kind == Paint::Radial ? gradientLine(p, r) : GradientLine{};
+  list.push_back((float)p.kind), put(p.a), put(p.b);
+  list.insert(list.end(), {l.from.x, l.from.y, l.to.x, l.to.y});
+}
+
+extern "C" {
+EMSCRIPTEN_KEEPALIVE int pp_load(const char* json) {
+  frame = {};
+  return graph.fromJson(json);
+}
+EMSCRIPTEN_KEEPALIVE float* pp_audio() { return heard; }  // 64 left then 64 right, low to high
+EMSCRIPTEN_KEEPALIVE void pp_reaction(float amount) { analyzer.gain = amount; }
+EMSCRIPTEN_KEEPALIVE void pp_number(int node, int pin, float v) {
+  if (Node* n = graph.find(node); n && pin >= 0 && pin < (int)n->in.size()) n->in[pin].n = v;
+}
+EMSCRIPTEN_KEEPALIVE void pp_color(int node, int pin, float r, float g, float b) {
+  if (Node* n = graph.find(node); n && pin >= 0 && pin < (int)n->in.size()) n->in[pin].c = {r, g, b, n->in[pin].c.a};
+}
+// Header: length, width, height, background. Then each item.
+EMSCRIPTEN_KEEPALIVE float* pp_frame(float dt) {
+  frame.dt = dt, frame.time += dt;
+  frame.bpm = graph.bpm, frame.beats += dt * graph.bpm / 60;
+  frame.width = graph.width, frame.height = graph.height;
+  // The sound arrives about 30 times a second; glide to it so that faster pictures don't step.
+  const float k = std::min(1.f, dt / 0.03f);
+  for (int i = 0; i < kSpectrumBands; i++) bands[i] += (std::max(heard[i], heard[i + 64]) - bands[i]) * k;
+  frame.audio = analyzer.processBands(bands, dt);
+  graph.evaluate(frame);
+
+  list.assign(3, 0);
+  list[1] = graph.width, list[2] = graph.height;
+  put(graph.background());
+  auto shape = graph.result();
+  for (auto& it : shape->items) {
+    const bool fill = it.fill.kind != Paint::None, stroke = it.stroke.kind != Paint::None && it.strokeWidth > 0;
+    if (it.opacity <= 0.001f || it.path.empty() || (!fill && !stroke)) continue;
+    const Rect r = bounds(it.path);
+    if (!r.valid() || !std::isfinite(r.min.x + r.min.y + r.max.x + r.max.y)) continue;
+    list.insert(list.end(), {(float)it.blend, it.opacity, it.glow, it.glowStrength, stroke ? it.strokeWidth : 0, (float)it.cap, (float)it.join});
+    put(it.fill, r), put(it.stroke, r);
+    const size_t count = list.size();
+    list.push_back(0);
+    for (auto& c : it.path) {
+      if (c.pts.size() < 2) continue;
+      list[count]++;
+      list.insert(list.end(), {(float)c.segments(), (float)c.closed, c.pts[0].p.x, c.pts[0].p.y});
+      for (int i = 0; i < c.segments(); i++) {
+        Vec2 q[4];
+        segment(c, i, q);
+        list.insert(list.end(), {q[1].x, q[1].y, q[2].x, q[2].y, q[3].x, q[3].y});
+      }
+    }
+  }
+  list[0] = (float)list.size();
+  return list.data();
+}
+}

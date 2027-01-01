@@ -1,4 +1,5 @@
 #pragma once
+#include <chrono>
 #include <deque>
 #include <set>
 #include <string>
@@ -68,8 +69,8 @@ struct App {
   // document
   std::string file;
   std::string status;
-  double statusUntil = 0;
-  void say(const std::string& s) { status = s, statusUntil = ImGui::GetTime() + 4; }
+  std::chrono::steady_clock::time_point statusUntil{};
+  void say(const std::string& s) { status = s, statusUntil = std::chrono::steady_clock::now() + std::chrono::seconds(4); }  // ImGui's clock stands still while a file dialog is open
 
   // undo: whole-scene snapshots, taken once an edit has settled
   std::deque<std::string> undo, redo;
@@ -102,6 +103,8 @@ struct App {
   bool save(const std::string& path);
   bool exportSvgFile(const std::string& path);
   bool exportPng(const std::string& path);
+  // Writes a live wallpaper to `folder`, or straight into Wallpaper Engine's own list when empty.
+  bool exportWallpaper(std::string folder = "");
 };
 
 void saveWindowPng(const char* path, int w, int h);  // for automated screenshots
@@ -149,5 +152,7 @@ std::string readFile(const std::string& path);  // empty when it cannot be read
 // file dialogs: native on Windows
 std::string askOpenFile(const char* filterName, const char* extension);
 std::string askSaveFile(const char* filterName, const char* extension);
+std::string askFolder(const char* title);
+std::string wallpaperProjects();  // where Wallpaper Engine keeps a person's own wallpapers, or empty if it isn't installed
 
 }  // namespace pp

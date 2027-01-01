@@ -73,7 +73,7 @@ int main(int argc, char** argv) {
   const char* shot = nullptr;
   int frames = 0, layout = 0, width = 1600, height = 900;
   bool testBeat = false, output = false, empty = false, spout = true;
-  std::string openPath, pngPath, svgPath, clipPath;
+  std::string openPath, pngPath, svgPath, clipPath, wallpaperPath;
   for (int i = 1; i < argc; i++) {
     auto next = [&] { return i + 1 < argc ? argv[++i] : ""; };
     if (!strcmp(argv[i], "--test-beat")) testBeat = true;
@@ -85,6 +85,7 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[i], "--shot")) shot = next();
     else if (!strcmp(argv[i], "--png")) pngPath = next();
     else if (!strcmp(argv[i], "--svg")) svgPath = next();
+    else if (!strcmp(argv[i], "--wallpaper")) wallpaperPath = next();
     else if (!strcmp(argv[i], "--clip")) clipPath = next();
     else if (!strcmp(argv[i], "--size")) sscanf(next(), "%dx%d", &width, &height);
     else openPath = argv[i];
@@ -230,6 +231,7 @@ int main(int argc, char** argv) {
     }
     if (!pngPath.empty()) app.exportPng(pngPath);
     if (!svgPath.empty()) app.exportSvgFile(svgPath);
+    if (!wallpaperPath.empty() && !app.exportWallpaper(wallpaperPath)) fprintf(stderr, "%s\n", app.status.c_str());
     if (frames) printf("evaluate %.2f ms, draw %.2f ms, %.0f fps\n", app.graph.evalMs, app.renderer.lastMs, ImGui::GetIO().Framerate);
 #ifdef _WIN32
     KillTimer(glfwGetWin32Window(window), 1);

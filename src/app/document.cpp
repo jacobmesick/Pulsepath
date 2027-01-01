@@ -1,11 +1,14 @@
 // Everything that changes the scene as a whole: undo, files, and edit commands.
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <map>
 #include <sstream>
 
 #include "app.h"
+#include "core/wallpaper.h"
+#include "wallpaper_engine_js.h"
 #include "glad/gl.h"
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #define STBI_WRITE_NO_STDIO
@@ -267,6 +270,33 @@ void App::openClips() {
 #ifdef _WIN32
   ShellExecuteW(nullptr, L"open", utf8(Replay::folder()).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 #endif
+}
+bool App::exportWallpaper(std::string folder) {
+  auto text = [](const fs::path& p) { auto u = p.u8string(); return std::string((const char*)u.data(), u.size()); };
+  std::string title = file.empty() ? "PulsePath scene" : text(utf8(file).stem()), safe;
+  for (char c : title) safe += strchr("<>:\"/\\|?*", c) || (unsigned char)c < 32 ? '_' : c;
+  while (!safe.empty() && (safe.back() == '.' || safe.back() == ' ')) safe.pop_back();
+  const bool direct = folder.empty();
+  if (direct) folder = wallpaperProjects();
+  if (folder.empty()) return false;
+  const fs::path dir = utf8(folder) / utf8("PulsePath " + (title == "PulsePath scene" ? "scene" : safe));
+  std::error_code e;
+  // Only ever replace a wallpaper this program made.
+  if (fs::exists(dir, e) && !fs::is_empty(dir, e) && !fs::exists(dir / "engine.js", e)) return say("A folder with that name is already there. Save the scene under another name first."), false;
+  fs::create_directories(dir, e);
+  auto files = wallpaperFiles(graph, title, std::string((const char*)wallpaper_engine_js, wallpaper_engine_js_size));
+  Renderer::View v;  // a square picture from the middle
+  v.width = v.height = 512;
+  const float k = 512 / std::max(1.f, std::min(graph.width, graph.height));
+  v.canvasToPixels = Mat::translate((512 - graph.width * k) / 2, (512 - graph.height * k) / 2) * Mat::scaling(k, k);
+  v.surround = {0, 0, 0, 1}, v.dimOutside = false;
+  renderer.render(1, *graph.result(), graph.background(), {graph.width, graph.height}, v);
+  auto px = renderer.read(1);
+  stbi_write_jpg_to_func([](void* c, void* d, int n) { ((std::string*)c)->append((char*)d, n); }, &files["preview.jpg"], 512, 512, 4, px.data(), 90);
+  bool ok = true;
+  for (auto& [name, data] : files) ok &= writeFile(text(dir / name), data);
+  say(!ok ? "Could not write the wallpaper there" : direct ? "Added to Wallpaper Engine. Look for \"" + title + "\" in its Installed list." : "Exported the wallpaper to " + text(dir));
+  return ok;
 }
 bool App::exportPng(const std::string& path) {
   Renderer::View v;

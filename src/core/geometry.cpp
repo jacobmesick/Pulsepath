@@ -426,7 +426,9 @@ static Path fromClipper(const c2::PathsD& p) {
   return out;
 }
 Path booleanOp(const Path& a, const Path& b, BoolOp op) {
+#ifndef PULSEPATH_NO_SKIA  // the wallpaper player leaves Skia out to stay small
   if (auto p = skiaBoolean(a, b, op)) return *p;
+#endif
   c2::ClipType t = op == BoolOp::Union       ? c2::ClipType::Union
                    : op == BoolOp::Subtract  ? c2::ClipType::Difference
                    : op == BoolOp::Intersect ? c2::ClipType::Intersection

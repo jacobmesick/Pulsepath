@@ -258,6 +258,14 @@ void drawMenuBar(App& a) {
       if (auto f = askSaveFile("SVG drawing", "svg"); !f.empty()) a.exportSvgFile(f);
     if (ImGui::MenuItem("Export PNG..."))
       if (auto f = askSaveFile("PNG image", "png"); !f.empty()) a.exportPng(f);
+    static std::string projects;
+    if (ImGui::IsWindowAppearing()) projects = wallpaperProjects();
+    if (!projects.empty()) {
+      if (ImGui::MenuItem("Add to Wallpaper Engine")) a.exportWallpaper();
+      ui::tooltip("A live wallpaper that moves to your music. What is on the Properties panel becomes its settings.");
+    }
+    if (ImGui::MenuItem("Export wallpaper folder..."))
+      if (auto f = askFolder("Where to put the wallpaper"); !f.empty()) a.exportWallpaper(f);
     ImGui::EndMenu();
   }
   if (ImGui::BeginMenu("Edit")) {
@@ -345,7 +353,7 @@ void drawMenuBar(App& a) {
   std::string title = a.file.empty() ? "Untitled" : a.file.substr(a.file.find_last_of("/\\") + 1);
   if (a.unsaved) title += " (edited)";
   ImGui::SameLine(0, px(24));
-  ImGui::TextDisabled("%s", ImGui::GetTime() < a.statusUntil ? a.status.c_str() : title.c_str());
+  ImGui::TextDisabled("%s", std::chrono::steady_clock::now() < a.statusUntil ? a.status.c_str() : title.c_str());
 
   bool test = a.capture.current().kind == AudioCapture::TestBeat;
   float right = px(96 + 18 + 74 + 44 + 62 + 40 + (test ? 74 : 0));
