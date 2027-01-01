@@ -6,6 +6,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <thread>
 
 namespace pp {
 static std::wstring wide(const std::string& s) {
@@ -13,13 +14,32 @@ static std::wstring wide(const std::string& s) {
   MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), w.data(), (int)w.size());
   return w;
 }
-static std::string ask(const char* name, const char* ext, bool save) {
+// Windows' dialogs need a thread set up for them. The sound and video parts may have set up the main thread
+// another way already, and then a folder dialog never appears. This one keeps the program's window alive meanwhile.
+template <class F> static std::string onDialogThread(F&& show) {
+  std::string out;
+  HWND owner = GetActiveWindow();
+  HANDLE done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  std::thread t([&] {
+    const bool started = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));
+    out = show(owner);
+    if (started) CoUninitialize();
+    SetEvent(done);
+  });
+  while (MsgWaitForMultipleObjects(1, &done, FALSE, INFINITE, QS_ALLINPUT) == WAIT_OBJECT_0 + 1)
+    for (MSG m; PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE);) TranslateMessage(&m), DispatchMessageW(&m);
+  t.join();
+  CloseHandle(done);
+  if (owner) SetForegroundWindow(owner);
+  return out;
+}
+static std::string ask(HWND owner, const char* name, const char* ext, bool save) {
   wchar_t file[2048] = L"";
   std::wstring e = wide(ext), filter = wide(name) + L" (*." + e + L")";
   filter.push_back(0), filter += L"*." + e, filter.push_back(0), filter.push_back(0);
   OPENFILENAMEW o{};
   o.lStructSize = sizeof o;
-  o.hwndOwner = GetActiveWindow();
+  o.hwndOwner = owner;
   o.lpstrFilter = filter.c_str();
   o.lpstrFile = file;
   o.nMaxFile = 2048;
@@ -36,8 +56,7 @@ static std::string narrow(const std::wstring& w) {
   WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), s.data(), (int)s.size(), nullptr, nullptr);
   return s;
 }
-std::string askFolder(const char* title) {
-  const bool started = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));
+static std::string folder(HWND owner, const char* title) {
   std::string out;
   IFileOpenDialog* d = nullptr;
   if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&d)))) {
@@ -47,15 +66,15 @@ std::string askFolder(const char* title) {
     d->SetTitle(wide(title).c_str());
     IShellItem* item = nullptr;
     wchar_t* path = nullptr;
-    if (SUCCEEDED(d->Show(GetActiveWindow())) && SUCCEEDED(d->GetResult(&item))) {
+    if (SUCCEEDED(d->Show(owner)) && SUCCEEDED(d->GetResult(&item))) {
       if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) out = narrow(path), CoTaskMemFree(path);
       item->Release();
     }
     d->Release();
   }
-  if (started) CoUninitialize();
   return out;
 }
+std::string askFolder(const char* title) { return onDialogThread([&](HWND w) { return folder(w, title); }); }
 std::string wallpaperProjects() {
   namespace fs = std::filesystem;
   wchar_t steam[1024];
@@ -81,8 +100,8 @@ std::string wallpaperProjects() {
   }
   return "";
 }
-std::string askOpenFile(const char* n, const char* e) { return ask(n, e, false); }
-std::string askSaveFile(const char* n, const char* e) { return ask(n, e, true); }
+std::string askOpenFile(const char* n, const char* e) { return onDialogThread([&](HWND w) { return ask(w, n, e, false); }); }
+std::string askSaveFile(const char* n, const char* e) { return onDialogThread([&](HWND w) { return ask(w, n, e, true); }); }
 }  // namespace pp
 #else
 namespace pp {  // development builds only: fixed names in the working folder

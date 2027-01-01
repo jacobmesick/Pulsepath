@@ -353,6 +353,7 @@ void drawMenuBar(App& a) {
   std::string title = a.file.empty() ? "Untitled" : a.file.substr(a.file.find_last_of("/\\") + 1);
   if (a.unsaved) title += " (edited)";
   ImGui::SameLine(0, px(24));
+  if (a.statusUntil == 0) a.statusUntil = ImGui::GetTime() + 4;
   ImGui::TextDisabled("%s", ImGui::GetTime() < a.statusUntil ? a.status.c_str() : title.c_str());
 
   bool test = a.capture.current().kind == AudioCapture::TestBeat;

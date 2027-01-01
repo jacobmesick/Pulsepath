@@ -68,8 +68,8 @@ struct App {
   // document
   std::string file;
   std::string status;
-  double statusUntil = 0;
-  void say(const std::string& s) { status = s, statusUntil = ImGui::GetTime() + 4; }
+  double statusUntil = -1;
+  void say(const std::string& s) { status = s, statusUntil = 0; }  // the clock starts when it is first shown, which can be after a long file dialog
 
   // undo: whole-scene snapshots, taken once an edit has settled
   std::deque<std::string> undo, redo;
