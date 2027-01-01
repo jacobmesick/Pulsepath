@@ -1,0 +1,48 @@
+# Builds the part of Skia we use: paths, path combining, and the OpenGL drawing
+# backend. No fonts, image files or other libraries, so nothing else is needed.
+# Skia is made for Clang (clang-cl on Windows).
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(SKIA "${skia_DIR_}")
+set(skia_os linux)
+if(WIN32)
+  set(skia_os windows)
+endif()
+execute_process(
+  COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/cmake/skia_sources.py" "${SKIA}" ${skia_os}
+  OUTPUT_VARIABLE skia_src RESULT_VARIABLE rc OUTPUT_STRIP_TRAILING_WHITESPACE)
+if(NOT rc EQUAL 0)
+  message(FATAL_ERROR "Could not read Skia's source lists")
+endif()
+set(PULSEPATH_SKIA_LIB "" CACHE FILEPATH "A skia library built earlier from this file, to skip the long build (optional)")
+string(REGEX REPLACE "\r?\n" ";" skia_src "${skia_src}")
+list(TRANSFORM skia_src PREPEND "${SKIA}/")
+if(PULSEPATH_SKIA_LIB)
+  file(WRITE "${CMAKE_BINARY_DIR}/prebuilt.cpp" "")
+  add_library(skia STATIC "${CMAKE_BINARY_DIR}/prebuilt.cpp")
+  target_link_libraries(skia PUBLIC "${PULSEPATH_SKIA_LIB}")
+else()
+  add_library(skia STATIC ${skia_src})
+endif()
+target_include_directories(skia SYSTEM PUBLIC "${SKIA}")
+# These change Skia's class layouts, so every target that uses it must agree.
+target_compile_definitions(skia PUBLIC SK_GANESH SK_GL SK_DISABLE_TRACING
+  $<$<CONFIG:Debug>:SK_DEBUG> $<$<NOT:$<CONFIG:Debug>>:SK_RELEASE NDEBUG>)
+target_compile_definitions(skia PRIVATE SKIA_IMPLEMENTATION=1 SK_GAMMA_APPLY_TO_A8 SKCMS_DISABLE_HSW SKCMS_DISABLE_SKX)
+if(WIN32)
+  target_compile_definitions(skia PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)
+  target_link_libraries(skia PUBLIC opengl32 ole32 oleaut32 user32 gdi32)
+else()
+  target_link_libraries(skia PUBLIC GL dl)
+endif()
+if(MINGW)  # Skia expects the Microsoft spelling on Windows
+  target_compile_definitions(skia PUBLIC "SK_ALWAYS_INLINE=inline __attribute__((always_inline))")
+endif()
+if(MSVC)
+  target_compile_options(skia PRIVATE -w /bigobj /GR-)
+  set_source_files_properties("${SKIA}/src/opts/SkOpts_ml3.cpp" PROPERTIES COMPILE_OPTIONS /arch:AVX2)
+  set_source_files_properties("${SKIA}/src/opts/SkOpts_ml4.cpp" PROPERTIES COMPILE_OPTIONS /arch:AVX512)
+else()
+  target_compile_options(skia PRIVATE -w -fno-rtti -fno-exceptions -ffp-contract=off -ffunction-sections -fdata-sections)
+  set_source_files_properties("${SKIA}/src/opts/SkOpts_ml3.cpp" PROPERTIES COMPILE_OPTIONS -march=x86-64-v3)
+  set_source_files_properties("${SKIA}/src/opts/SkOpts_ml4.cpp" PROPERTIES COMPILE_OPTIONS "-march=x86-64-v4;-mprefer-vector-width=512")
+endif()

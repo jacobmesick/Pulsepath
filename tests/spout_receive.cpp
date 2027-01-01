@@ -1,6 +1,7 @@
 // Receives one picture from a Spout sender with plain Direct3D 11, as another program would.
-// usage: spout_receive <sender name> <out.png> [seconds to wait] [drag|minimize]
+// usage: spout_receive <sender name> <out.png> [seconds to wait] [drag|minimize|corner]
 // The last argument first puts the program's window in that state, where output must keep moving.
+// corner: the scene is tests/corner.pulse, a red box in the top left quarter, and must arrive that way up.
 #include <d3d11.h>
 
 #include <cstdio>
@@ -30,7 +31,8 @@ int main(int argc, char** argv) {
   if (!found) return fail("no sender with that name appeared");
   printf("sender \"%s\" %ux%u, format %lu\n", argv[1], w, h, (unsigned long)format);
   const char* state = argc > 4 ? argv[4] : "";
-  if (*state) {
+  bool corner = !strcmp(state, "corner");
+  if (*state && !corner) {
     HWND win = FindWindowA("GLFW30", nullptr);
     if (!win) return fail("the program's window was not found");
     PostMessageA(win, WM_SYSCOMMAND, strcmp(state, "drag") ? SC_MINIMIZE : SC_MOVE, 0);
@@ -72,7 +74,7 @@ int main(int argc, char** argv) {
   std::vector<unsigned char> a, b;
   if (!grab(a)) return fail("could not read the picture", hr);
   bool moved = false;
-  for (int i = 0; i < 50 && !moved; i++) Sleep(100), moved = grab(b) && a != b;
+  for (int i = 0; i < 50 && !moved && !corner; i++) Sleep(100), moved = grab(b) && a != b;
   size_t lit = 0;
   for (size_t i = 0; i < a.size(); i += 4) lit += a[i] + a[i + 1] + a[i + 2] > 150;
   FILE* f = fopen(argv[2], "wb");
@@ -81,6 +83,15 @@ int main(int argc, char** argv) {
   fclose(f);
   printf("bright pixels: %.1f%%, moving: %s\n", 100.0 * lit / (w * (double)h), moved ? "yes" : "no");
   if (!lit) return fail("the picture is empty");
+  if (corner) {
+    for (int i = 0; i < 4; i++) {
+      auto* p = &a[((size_t)(h * (i / 2 ? 3 : 1) / 4) * w + w * (i % 2 ? 3 : 1) / 4) * 4];
+      printf("quarter %d: %d %d %d\n", i, p[0], p[1], p[2]);
+      if ((p[0] > 240 && p[1] < 10 && p[2] < 10) != (i == 0)) return fail("the picture is flipped or has the wrong colors");
+    }
+    printf("ok\n");
+    return 0;
+  }
   if (!moved) return fail("the picture never changes");
   printf("ok\n");
   return 0;

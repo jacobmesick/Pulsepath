@@ -8,6 +8,7 @@ A vector drawing program for Windows that moves to music. You draw shapes on a c
 - **Edit points**: A. Double-click a line to add a point, or a point to switch between sharp and smooth.
 - **Nodes**: press Tab or right-click the graph. Drag from one pin to another to wire them. Drop a wire on empty space to choose what comes next.
 - **Properties panel**: select a node and click the circle beside a setting. Then click **Learn MIDI** and move a knob.
+- **Layout**: View > Layout puts the nodes beside or below the canvas (Ctrl+1, Ctrl+2, Ctrl+3). Or drag any panel by its name and drop it on the blue guides. PulsePath remembers it.
 - **Sound**: it follows your default speakers. The Audio menu has other sources and a test beat.
 - **Output only**: F11 shows just the picture, full screen. Esc returns.
 - **Live output**: PulsePath appears as a Spout source in Resolume, HeavyM and OBS (OBS needs its [Spout2 plugin](https://github.com/Off-World-Live/obs-spout2-plugin)). It sends the canvas at full size, without the interface. The Output menu turns it off or leaves the background out.
@@ -20,7 +21,7 @@ A vector drawing program for Windows that moves to music. You draw shapes on a c
 | Drawing, point editing, node graph, animation, math, logic | Working |
 | Desktop audio, beat detection | Working |
 | Properties panel and MIDI Learn | Working, not yet tried with a physical controller |
-| SVG and PNG export | Working. Combine and Offset turn curves into fine straight segments |
+| SVG and PNG export | Working. Combine keeps true curves; Offset turns them into fine straight segments |
 | Spout output | Working. Checked on Windows with a software graphics driver, not yet with Resolume, OBS or HeavyM |
 | NDI output | Not planned unless another computer has to receive the picture |
 | Replay buffer (15, 30, 45, 60 s) | Next |
@@ -30,11 +31,11 @@ A vector drawing program for Windows that moves to music. You draw shapes on a c
 
 Needs CMake 3.24+, Python 3 and Clang. Libraries download by themselves at pinned versions.
 
-Windows, with Visual Studio 2022 or newer and its "C++ Clang tools" component:
+Windows, with Visual Studio 2022 or newer and its "C++ Clang tools" component, from the "x64 Native Tools" prompt. The first build takes a while because it includes Skia:
 
-    cmake -S . -B build -A x64 -T ClangCL
-    cmake --build build --config Release
-    ctest --test-dir build -C Release
+    cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl
+    cmake --build build
+    ctest --test-dir build
 
 From Linux, for Windows (`clang`, `mingw-w64`, `ninja-build`):
 
@@ -44,7 +45,7 @@ From Linux, for Windows (`clang`, `mingw-w64`, `ninja-build`):
 ## Where things are
 
 - `src/core`: shapes, node library (`nodes.cpp`), graph, audio analysis, SVG. No window or graphics card needed, so this is what the tests cover.
-- `src/app`: the interface. `renderer.cpp` is the only file that knows about Rive.
+- `src/app`: the interface. `renderer.cpp` is the only file that draws with Skia.
 - `src/io`: desktop audio, MIDI input and Spout output.
 
 To add a node, add one entry to `src/core/nodes.cpp`. It appears in the menu, the graph, the panel, MIDI Learn and saved files with no other changes.

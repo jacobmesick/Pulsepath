@@ -10,12 +10,14 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Configure
-        run: cmake -S . -B build -A x64 -T ClangCL
       - name: Build
-        run: cmake --build build --config Release --parallel
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl || exit /b 1
+          cmake --build build
       - name: Test
-        run: ctest --test-dir build -C Release --output-on-failure
+        run: ctest --test-dir build --output-on-failure
       # GitHub's machines have no graphics card, so Mesa stands in for the OpenGL driver.
       - name: Get a software graphics driver
         run: |
@@ -23,19 +25,19 @@ jobs:
           if ((Get-FileHash mesa.7z).Hash -ne '13E1EAC06EAE95235D9FC539479E76249AAE620073DB2A9F3724C25A4D92F48C') { throw 'Mesa download does not match' }
           7z x mesa.7z -omesa x64\opengl32.dll x64\libgallium_wgl.dll | Out-Null
           mkdir check | Out-Null
-          copy mesa\x64\*.dll, build\Release\PulsePath.exe, build\Release\spout_receive.exe check
+          copy mesa\x64\*.dll, build\PulsePath.exe, build\spout_receive.exe check
       - name: Run the program and receive its Spout output
-        timeout-minutes: 5
+        timeout-minutes: 6
         working-directory: check
         env:
           GALLIUM_DRIVER: llvmpipe
         run: |
           $ErrorActionPreference = 'Continue'
           $bad = 0
-          foreach ($state in '', 'minimize', 'drag') {
-            $app = Start-Process .\PulsePath.exe '--test-beat' -PassThru -RedirectStandardError "log-$state.txt"
+          foreach ($state in '', 'minimize', 'drag', 'corner') {
+            $app = Start-Process .\PulsePath.exe $(if ($state -eq 'corner') { '--test-beat ..\tests\corner.pulse' } else { '--test-beat' }) -PassThru -RedirectStandardError "log-$state.txt"
             .\spout_receive.exe PulsePath "received-$state.png" 30 $state
-            if ($LASTEXITCODE) { $bad = 1; Get-Content "log-$state.txt" }
+            if ($LASTEXITCODE) { $bad = 1; Get-Content "log-$state.txt", "$env:APPDATA\PulsePath\log.txt" }
             if ($app.HasExited) { $bad = 1; "the program stopped with code $($app.ExitCode)" } else { Stop-Process $app }
             Start-Sleep 1
           }
@@ -50,4 +52,4 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: PulsePath-windows
-          path: build/Release/PulsePath.exe
+          path: build/PulsePath.exe

@@ -1,0 +1,98 @@
+{
+ "app": "Pulsepath",
+ "bpm": 120.0,
+ "canvas": [
+  1920.0,
+  1080.0
+ ],
+ "nodes": [
+  {
+   "id": 1,
+   "pos": [
+    900.0,
+    120.0
+   ],
+   "type": "output",
+   "values": {
+    "Background": [
+     0.054999999701976776,
+     0.057999998331069946,
+     0.07000000029802322,
+     1.0
+    ]
+   }
+  },
+  {
+   "id": 2,
+   "pos": [
+    670.0,
+    120.0
+   ],
+   "type": "layers",
+   "values": {}
+  },
+  {
+   "id": 3,
+   "pos": [
+    420.0,
+    120.0
+   ],
+   "type": "style",
+   "values": {
+    "Ends": 1.0,
+    "Fill": [
+     1.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "Stroke": [
+     1.0,
+     1.0,
+     1.0,
+     1.0
+    ],
+    "Width": 0.0
+   }
+  },
+  {
+   "id": 4,
+   "pos": [
+    170.0,
+    120.0
+   ],
+   "type": "rect",
+   "values": {
+    "Corner": 0.0,
+    "Height": 540.0,
+    "Rotation": 0.0,
+    "Width": 960.0,
+    "X": 480.0,
+    "Y": 270.0
+   }
+  }
+ ],
+ "panel": [],
+ "version": 1,
+ "wires": [
+  {
+   "from": 2,
+   "in": "Shape",
+   "out": "Shape",
+   "to": 1
+  },
+  {
+   "from": 3,
+   "in": "Layer",
+   "out": "Shape",
+   "slot": 0,
+   "to": 2
+  },
+  {
+   "from": 4,
+   "in": "Shape",
+   "out": "Shape",
+   "to": 3
+  }
+ ]
+}

@@ -76,6 +76,22 @@ static void booleans() {
   NEAR(area(booleanOp(a, b, BoolOp::Subtract)), 5000, 5);
   NEAR(area(booleanOp(a, b, BoolOp::Intersect)), 5000, 5);
   NEAR(area(booleanOp(a, b, BoolOp::Exclude)), 10000, 5);
+  // Curves stay curves: two overlapping circles join into a handful of points, not hundreds.
+  Path c = makeEllipse({0, 0}, 100, 100), d = makeEllipse({60, 0}, 100, 100), joined = booleanOp(c, d, BoolOp::Union);
+  size_t points = 0;
+  for (auto& k : joined) points += k.pts.size();
+  CHECK(joined.size() == 1 && points >= 4 && points < 40);
+  // Whatever the position, what two shapes share plus what they cover adds up to both areas.
+  int wrong = 0;
+  for (int i = 0; i < 300; i++) {
+    Path s = makeStar({0, 0}, 100, 45, 5 + i % 4), e = makeEllipse({i * 0.37f - 50, i * 0.11f}, 120, 80);
+    transform(s, Mat::rotate(i * 0.021f));
+    float sum = area(s) + area(e), un = area(booleanOp(s, e, BoolOp::Union)), in = area(booleanOp(s, e, BoolOp::Intersect));
+    float sub = area(booleanOp(s, e, BoolOp::Subtract)), ex = area(booleanOp(s, e, BoolOp::Exclude));
+    wrong += std::fabs(un + in - sum) > 30 || std::fabs(sub + in - area(s)) > 30 || std::fabs(ex + in - un) > 30;
+  }
+  printf("combine: %d of 300 animated positions wrong\n", wrong);
+  CHECK(wrong == 0);
   NEAR(area(offsetPath(a, 10, false)), 14400, 10);
   NEAR(area(offsetPath(a, -10, true)), 6400, 10);
 }

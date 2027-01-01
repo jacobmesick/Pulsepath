@@ -6,8 +6,8 @@
 
 namespace pp {
 
-// Draws shapes with the Rive Renderer into an OpenGL texture. This is the only
-// file pair that knows about Rive, so the drawing engine can be swapped here.
+// Draws shapes with the Skia into an OpenGL texture. This is the only
+// file pair that knows about Skia's drawing side, so the drawing engine can be swapped here.
 class Renderer {
  public:
   Renderer();
