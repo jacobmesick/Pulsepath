@@ -62,9 +62,9 @@ static void controlRow(App& a, int i) {
     if (p.type == Type::Number && p.kind != Pin::Toggle && p.kind != Pin::Button) {
       float speed = std::max(0.001f, std::fabs(p.max - p.min) / 400);
       ImGui::SetNextItemWidth(px(190));
-      if (ImGui::DragFloat("Lowest", &c.min, speed, 0, 0, "%.3g")) a.touch();
+      if (ImGui::DragFloat("Lowest", &c.min, speed, 0, 0, "%.6g")) a.touch();
       ImGui::SetNextItemWidth(px(190));
-      if (ImGui::DragFloat("Highest", &c.max, speed, 0, 0, "%.3g")) a.touch();
+      if (ImGui::DragFloat("Highest", &c.max, speed, 0, 0, "%.6g")) a.touch();
       if (p.kind == Pin::Slider) {
         ImGui::SetNextItemWidth(px(190));
         if (ImGui::SliderFloat("MIDI glide", &c.glide, 0, 1, "%.2f s")) a.touch();

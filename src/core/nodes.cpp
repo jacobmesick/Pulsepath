@@ -582,13 +582,19 @@ std::vector<NodeDef> build() {
         }
         e.out(0, v);
       });
-  add("range", "Map Range", "Math", "Turns one range into another: 0..1 audio into 50..300 pixels.",
+  add("range", "Map Range", "Math", "Turns one range into another: 0..1 audio into 50..300 pixels. Decimals rounds the result.",
       {num("Input", 0, 0, 1), num("From Low", 0, -1000, 1000), num("From High", 1, -1000, 1000), num("To Low", 0, -1000, 1000),
-       num("To High", 100, -1000, 1000), toggle("Clamp", true), choice("Curve", kEases)},
+       num("To High", 100, -1000, 1000), toggle("Clamp", true), choice("Curve", kEases),
+       choice("Decimals", {"All", "0", "1", "2", "3", "4"})},
       value(), [](const Eval& e) {
         float d = e.num(2) - e.num(1), t = std::fabs(d) > 1e-9f ? (e.num(0) - e.num(1)) / d : 0;
         if (e.on(5) || e.integer(6) > 0) t = ease(t, e.integer(6));
-        e.out(0, lerp(e.num(3), e.num(4), t));
+        float v = lerp(e.num(3), e.num(4), t);
+        if (int k = std::clamp(e.integer(7), 0, 5)) {
+          double scale = std::pow(10.0, k - 1);
+          v = (float)(std::round(v * scale) / scale);
+        }
+        e.out(0, v);
       });
   add("mix", "Mix", "Math", "Crossfades between two values.",
       {num("A", 0, -1000, 1000), num("B", 1, -1000, 1000), num("Mix", 0.5f, 0, 1)}, value(),

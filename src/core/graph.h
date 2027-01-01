@@ -38,6 +38,10 @@ struct Pin {
   bool repeats = false;  // last input of a node that keeps growing (Layers)
 };
 
+// How many decimals to show for a value, so that what was typed is what you see.
+// `fine` shows enough to drag small values precisely.
+int shownDecimals(float v, float range, bool fine = false);
+
 struct MidiState {
   std::array<std::array<float, 128>, 16> cc{};
   std::array<std::array<float, 128>, 16> note{};  // velocity while held

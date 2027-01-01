@@ -21,6 +21,17 @@ Value Value::as(Type t) const {
   return 0.f;
 }
 
+int shownDecimals(float v, float range, bool fine) {
+  if (range <= 50) return range > 5 ? 2 : 3;
+  float size = std::fabs(v);
+  int rough = size < 10 ? 2 : size < 100 ? 1 : 0, d = 0;
+  bool exact = false;
+  for (float scale = 1; d <= 4 && size * scale < 2e5f; d++, scale *= 10)  // beyond that a float has no digits left to check
+    if ((exact = std::fabs(v * scale - std::round(v * scale)) <= 1e-6f + size * scale * 2e-7f)) break;
+  if (!exact) return rough;  // a moving value rather than a typed one
+  return fine ? std::max(d, rough) : d;
+}
+
 static const Shape kEmpty;
 static const ShapePtr kEmptyPtr = std::make_shared<Shape>();
 float Eval::num(int i) const { return node.live[i].n; }

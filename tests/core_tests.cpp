@@ -212,6 +212,22 @@ static void midiLearn() {
   Graph h;
   CHECK(h.fromJson(g.toJson()) && h.controls[0].midiNumber == 21 && h.controls[0].midiChannel == 2);
 }
+static void decimals() {
+  CHECK(shownDecimals(0.125f, 2000) == 3 && shownDecimals(0.5f, 2000) == 1 && shownDecimals(300, 2000) == 0 && shownDecimals(0, 1000) == 0);
+  CHECK(shownDecimals(-12.75f, 2000) == 2 && shownDecimals(999.25f, 2000) == 2 && shownDecimals(0.0001f, 2000) == 4);
+  CHECK(shownDecimals(153.28471f, 300) == 0 && shownDecimals(0, 2000, true) == 2 && shownDecimals(0.3f, 1) == 3);
+  Graph g, h;
+  Node* n = g.add("range");
+  FrameContext f;
+  auto run = [&](float in, int choice) { n->in[0].n = in, n->in[7].n = (float)choice; g.evaluate(f); return n->out[0].n; };
+  n->in[3].n = 0.25f, n->in[4].n = 1.75f;
+  NEAR(run(0.123456f, 0), 0.435184f, 1e-5);  // nothing rounded unless asked
+  NEAR(run(0.123456f, 1), 0, 0);
+  NEAR(run(0.123456f, 2), 0.4f, 1e-6);
+  NEAR(run(0.123456f, 3), 0.44f, 1e-6);
+  NEAR(run(0.123456f, 4), 0.435f, 1e-6);
+  CHECK(h.fromJson(g.toJson()) && h.nodes[0]->in[3].n == 0.25f && h.nodes[0]->in[7].n == 4);
+}
 static void palettes() {
   Palette p{{1, 0, 0, 1}, {0, 1, 0, 1}, {0, 0, 1, 1}};
   NEAR(samplePalette(p, 0, 0, true).r, 1, 0);
@@ -293,7 +309,7 @@ static void svg() {
 }
 
 int main() {
-  geometry(), direction(), trimming(), warping(), booleans(), audio(), beatDetection(), graphRules(), everyNodeSurvives(), saveAndLoad(), midiLearn(), palettes(), triggers(), svg();
+  geometry(), direction(), trimming(), warping(), booleans(), audio(), beatDetection(), graphRules(), everyNodeSurvives(), saveAndLoad(), midiLearn(), decimals(), palettes(), triggers(), svg();
   printf("%d node types. %d checks, %d failed\n", (int)nodeLibrary().size(), checks, failures);
   return failures != 0;
 }
