@@ -1,0 +1,157 @@
+#pragma once
+#include <array>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "audio_analysis.h"
+#include "geometry.h"
+
+namespace pp {
+
+enum class Type { Number, Color, Shape };
+
+struct Value {
+  Type type = Type::Number;
+  float n = 0;
+  Color c;
+  ShapePtr s;
+  Value() = default;
+  Value(float v) : n(v) {}
+  Value(Color v) : type(Type::Color), c(v) {}
+  Value(ShapePtr v) : type(Type::Shape), s(std::move(v)) {}
+  Value as(Type t) const;
+};
+
+// Every setting of every node is an input pin: that is what lets anything be
+// wired, put on the Properties panel, or learned by a MIDI knob.
+struct Pin {
+  std::string name;
+  Type type = Type::Number;
+  float def = 0, min = 0, max = 1;
+  Color color;
+  enum Kind { Slider, Int, Toggle, Choice, Button } kind = Slider;
+  std::vector<std::string> options;  // for Choice
+  const char* unit = "";
+  bool repeats = false;  // last input of a node that keeps growing (Layers)
+};
+
+struct MidiState {
+  std::array<std::array<float, 128>, 16> cc{};
+  std::array<std::array<float, 128>, 16> note{};  // velocity while held
+};
+
+struct FrameContext {
+  double time = 0;
+  float dt = 1 / 60.f;
+  double beats = 0;  // musical position
+  float bpm = 120;
+  AudioFrame audio;
+  MidiState midi;
+  float width = 1920, height = 1080;
+};
+
+struct Node;
+struct Eval {
+  Node& node;
+  const FrameContext& f;
+  float num(int i) const;
+  int integer(int i) const;
+  bool on(int i) const;
+  Color col(int i) const;
+  const Shape& shape(int i) const;
+  ShapePtr shapePtr(int i) const;
+  float& state(int i) const;  // persists between frames, starts at 0
+  void out(int i, Value v) const;
+};
+
+struct NodeDef {
+  std::string type, label, category, help;
+  std::vector<Pin> in, out;
+  std::function<void(const Eval&)> eval;
+};
+const std::vector<NodeDef>& nodeLibrary();
+const NodeDef* findNodeDef(const std::string& type);
+
+struct Node {
+  int id = 0;
+  const NodeDef* def = nullptr;
+  Vec2 pos;                 // in the node graph
+  std::string name;         // optional user label
+  std::vector<Value> in;    // values typed in by hand
+  std::vector<Value> live;  // what each input is right now (wire or hand)
+  std::vector<Value> out;
+  std::vector<float> state;
+  bool collapsed = false;   // show only what is wired
+  Path path;                // drawn anchors, for the Pen Path node
+  const Pin& pin(int i) const { return def->in[std::min<size_t>(i, def->in.size() - 1)]; }
+  int inputIndex(const std::string& pinName) const;
+  std::string title() const { return name.empty() ? def->label : name; }
+};
+
+struct Link {
+  int from = 0, fromPin = 0, to = 0, toPin = 0;
+};
+
+// A node setting placed on the Properties panel.
+struct Control {
+  int node = 0, pin = 0;
+  std::string label;
+  float min = 0, max = 1;
+  int midiChannel = -1, midiNumber = -1;  // -1: no MIDI assigned
+  bool midiNote = false;
+  float glide = 0.05f;  // seconds; hides the 128 steps of a MIDI knob
+  // runtime
+  bool gliding = false;
+  float target = 0;
+};
+
+class Graph {
+ public:
+  std::vector<std::unique_ptr<Node>> nodes;
+  std::vector<Link> links;
+  std::vector<Control> controls;
+  float width = 1920, height = 1080;
+  float bpm = 120;
+
+  Node* add(const std::string& type, Vec2 pos = {});
+  void remove(int id);
+  Node* find(int id) const;
+  Node* output() const;  // the Canvas Output node, if there is one
+  // Replaces any wire already in `toPin`. Refuses loops and mismatched types.
+  bool connect(int from, int fromPin, int to, int toPin);
+  void disconnect(int to, int toPin);
+  const Link* linkInto(int to, int toPin) const;
+  bool canConnect(int from, int fromPin, int to, int toPin) const;
+
+  void evaluate(const FrameContext& f);
+  ShapePtr result() const;
+  Color background() const;
+  double evalMs = 0;
+
+  // --- properties panel + MIDI ---
+  Control* expose(int node, int pin);
+  void unexpose(int node, int pin);
+  Control* controlFor(int node, int pin);
+  int learning = -1;  // index into controls waiting for a knob, or -1
+  void midiMessage(int channel, int number, float value01, bool isNote);
+
+  std::string toJson() const;
+  bool fromJson(const std::string& text, std::string* error = nullptr);
+
+ private:
+  int nextId_ = 1;
+  void normalizeRepeats(Node& n);
+  void stepControls(float dt);
+  std::vector<Node*> order() const;
+};
+
+Graph starterScene();
+// Adds a shape node to the picture: wires it through a Style node into Layers
+// and the output, creating those if needed. Returns the shape node.
+Node* placeObject(Graph& g, const std::string& type, Color fill, Color stroke, float strokeWidth);
+
+std::string exportSvg(const Graph& g);
+
+}  // namespace pp

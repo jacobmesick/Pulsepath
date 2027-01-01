@@ -1,0 +1,62 @@
+cmake_minimum_required(VERSION 3.24)
+project(Pulsepath VERSION 0.1.0 LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+option(PULSEPATH_SANITIZE "Build with address and undefined-behaviour checks" OFF)
+if(PULSEPATH_SANITIZE)
+  add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
+  add_link_options(-fsanitize=address,undefined)
+endif()
+include(cmake/deps.cmake)
+include(cmake/rive.cmake)
+
+file(GLOB clipper_src "${Clipper2_DIR_}/CPP/Clipper2Lib/src/*.cpp")
+file(GLOB core_src CONFIGURE_DEPENDS src/core/*.cpp src/core/*.h)
+add_library(pulsepath_core STATIC ${core_src} ${clipper_src})
+target_include_directories(pulsepath_core PUBLIC src)
+target_include_directories(pulsepath_core SYSTEM PRIVATE "${Clipper2_DIR_}/CPP/Clipper2Lib/include" "${json_DIR_}/include")
+
+enable_testing()
+add_executable(core_tests tests/core_tests.cpp)
+target_link_libraries(core_tests PRIVATE pulsepath_core)
+add_test(NAME core COMMAND core_tests)
+
+# --- the program ---
+set(GLFW_BUILD_DOCS OFF)
+set(GLFW_BUILD_TESTS OFF)
+set(GLFW_BUILD_EXAMPLES OFF)
+set(GLFW_INSTALL OFF)
+set(GLFW_BUILD_WAYLAND OFF)
+add_subdirectory("${glfw_DIR_}" "${CMAKE_BINARY_DIR}/glfw" EXCLUDE_FROM_ALL)
+
+set(FONT_HEADER "${CMAKE_BINARY_DIR}/gen/font_data.h")
+add_custom_command(OUTPUT "${FONT_HEADER}"
+  COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/cmake/embed.py" "${CMAKE_SOURCE_DIR}/assets/IBMPlexSansCondensed-Medium.ttf" "${FONT_HEADER}" font_data
+  DEPENDS cmake/embed.py assets/IBMPlexSansCondensed-Medium.ttf)
+
+set(IMGUI "${imgui_DIR_}")
+add_library(thirdparty STATIC
+  ${IMGUI}/imgui.cpp ${IMGUI}/imgui_draw.cpp ${IMGUI}/imgui_tables.cpp ${IMGUI}/imgui_widgets.cpp
+  ${IMGUI}/backends/imgui_impl_glfw.cpp ${IMGUI}/backends/imgui_impl_opengl3.cpp "${rtmidi_DIR_}/RtMidi.cpp")
+target_include_directories(thirdparty SYSTEM PUBLIC ${IMGUI} ${IMGUI}/backends "${rtmidi_DIR_}" "${glfw_DIR_}/deps" "${miniaudio_DIR_}")
+target_link_libraries(thirdparty PUBLIC glfw)
+target_compile_options(thirdparty PRIVATE -w)
+if(WIN32)
+  target_compile_definitions(thirdparty PRIVATE __WINDOWS_MM__)
+  target_link_libraries(thirdparty PUBLIC winmm opengl32 imm32 dwmapi comdlg32)
+else()
+  target_compile_definitions(thirdparty PRIVATE __LINUX_ALSA__)
+  target_link_libraries(thirdparty PUBLIC asound dl pthread)
+endif()
+
+file(GLOB app_src CONFIGURE_DEPENDS src/app/*.cpp src/app/*.h src/io/*.cpp src/io/*.h)
+add_executable(PulsePath WIN32 ${app_src} "${FONT_HEADER}")
+target_include_directories(PulsePath PRIVATE src src/app "${CMAKE_BINARY_DIR}/gen")
+target_link_libraries(PulsePath PRIVATE pulsepath_core rive thirdparty)
+target_compile_options(PulsePath PRIVATE -Wall -Wno-missing-braces)
+if(WIN32)
+  target_sources(PulsePath PRIVATE assets/app.rc)
+endif()

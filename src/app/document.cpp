@@ -1,0 +1,192 @@
+// Everything that changes the scene as a whole: undo, files, and edit commands.
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <sstream>
+
+#include "app.h"
+#include "glad_custom.h"
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#define STBI_WRITE_NO_STDIO
+#include "stb_image_write.h"
+
+namespace pp {
+namespace fs = std::filesystem;
+static fs::path utf8(const std::string& s) { return fs::path((const char8_t*)s.c_str()); }
+
+void App::settleUndo(bool busy) {
+  if (!edited || busy) return;
+  edited = false;
+  std::string now = graph.toJson();
+  if (now == snapshot) return;
+  undo.push_back(std::move(snapshot));
+  if (undo.size() > 200) undo.pop_front();
+  redo.clear();
+  snapshot = std::move(now);
+  unsaved = true;
+}
+static void step(App& a, std::deque<std::string>& from, std::deque<std::string>& to) {
+  if (from.empty()) return;
+  to.push_back(a.graph.toJson());
+  a.graph.fromJson(from.back());
+  a.snapshot = std::move(from.back());
+  from.pop_back();
+  a.edited = false;
+  a.unsaved = true;
+  a.anchors.clear();
+  std::erase_if(a.selection, [&](int id) { return !a.graph.find(id); });
+}
+void App::doUndo() { settleUndo(false), step(*this, undo, redo); }
+void App::doRedo() { step(*this, redo, undo); }
+void App::resetHistory() {
+  undo.clear(), redo.clear();
+  snapshot = graph.toJson();
+  edited = unsaved = false;
+}
+
+void App::setTool(Tool t) {
+  if (t == tool) return;
+  if (!pen.pts.empty()) finishPen(false);
+  tool = t;
+  anchors.clear();
+}
+void App::finishPen(bool closed) {
+  if (pen.pts.size() >= 2) {
+    pen.closed = closed;
+    // A closed path starts filled; an open one starts as a line.
+    Color f = fill, s = stroke;
+    if (closed) s.a = 0;
+    else f.a = 0, s.a = std::max(s.a, 1.f);
+    Node* n = placeObject(graph, "path", f, s, strokeWidth);
+    n->path = {pen};
+    select(n->id);
+    touch();
+  }
+  pen = {};
+}
+void App::deleteSelection() {
+  for (int id : selection) graph.remove(id);
+  selection.clear();
+  anchors.clear();
+  touch();
+}
+void App::duplicateSelection() {
+  std::map<int, int> copy;
+  for (int id : selection) {
+    Node* n = graph.find(id);
+    if (!n || n->def->type == "output") continue;
+    Node* c = graph.add(n->def->type, n->pos + Vec2{40, 40});
+    c->in = n->in, c->path = n->path, c->name = n->name, c->collapsed = n->collapsed;
+    if (n->def->in.size() && n->def->in.back().repeats) c->in.resize(n->def->in.size());
+    c->live = c->in;
+    copy[id] = c->id;
+  }
+  auto old = graph.links;
+  for (auto& l : old) {
+    if (!copy.count(l.to)) continue;  // incoming wires are kept, from the copy if it was copied too
+    int from = copy.count(l.from) ? copy[l.from] : l.from;
+    graph.connect(from, l.fromPin, copy[l.to], l.toPin);
+  }
+  // A lone object should show up on the canvas, so feed it into the same Layers.
+  for (auto& l : old)
+    if (copy.count(l.from) && !copy.count(l.to))
+      if (Node* t = graph.find(l.to); t->def->type == "layers") graph.connect(copy[l.from], l.fromPin, t->id, (int)t->in.size() - 1);
+  selection.clear();
+  for (auto& [a, b] : copy) selection.insert(b);
+  touch();
+}
+void App::convertToPath() {
+  Node* n = graph.find(primary());
+  if (!n || n->def->category != "Objects" || n->def->type == "path" || n->out[0].s == nullptr || n->out[0].s->items.empty()) return;
+  Path p = n->out[0].s->items[0].path;
+  Node* q = graph.add("path", n->pos);
+  q->path = p;
+  q->name = n->title();
+  int qid = q->id, nid = n->id;
+  auto old = graph.links;
+  for (auto& l : old)
+    if (l.from == nid) graph.connect(qid, 0, l.to, l.toPin);
+  graph.remove(nid);
+  select(qid);
+  setTool(Tool::Node);
+  touch();
+  say("Converted to an editable path");
+}
+
+// --- files -------------------------------------------------------------------
+static bool writeFile(const std::string& path, const std::string& data) {
+  // Write next to the target first, so a crash or full disk cannot ruin a good file.
+  fs::path target = utf8(path), temp = target;
+  temp += ".tmp";
+  {
+    std::ofstream o(temp, std::ios::binary);
+    o.write(data.data(), (std::streamsize)data.size());
+    o.flush();
+    if (!o) return false;
+  }
+  std::error_code ec;
+  fs::rename(temp, target, ec);
+  if (ec) fs::remove(temp, ec);
+  return !ec || fs::exists(target);
+}
+void App::newScene(bool starter) {
+  graph = starter ? starterScene() : Graph();
+  if (!starter) graph.add("output", {520, 120});
+  file.clear();
+  selection.clear(), anchors.clear(), cancelPen();
+  fitCanvas = fitGraph = true;
+  resetHistory();
+}
+bool App::open(const std::string& path) {
+  std::ifstream i(utf8(path), std::ios::binary);
+  std::stringstream ss;
+  ss << i.rdbuf();
+  std::string err;
+  if (!i || !graph.fromJson(ss.str(), &err)) {
+    say("Could not open that file. " + err);
+    return false;
+  }
+  file = path;
+  selection.clear(), anchors.clear(), cancelPen();
+  fitCanvas = fitGraph = true;
+  resetHistory();
+  return true;
+}
+bool App::save(const std::string& path) {
+  if (!writeFile(path, graph.toJson())) return say("Could not save to that location"), false;
+  file = path;
+  unsaved = false;
+  say("Saved");
+  return true;
+}
+bool App::exportSvgFile(const std::string& path) {
+  bool ok = writeFile(path, exportSvg(graph));
+  say(ok ? "Exported this moment as SVG" : "Could not write the SVG there");
+  return ok;
+}
+static std::string encodePng(const unsigned char* px, int w, int h) {
+  std::string data;
+  stbi_write_png_to_func([](void* c, void* d, int n) { ((std::string*)c)->append((char*)d, n); }, &data, w, h, 4, px, w * 4);
+  return data;
+}
+void saveWindowPng(const char* path, int w, int h) {
+  std::vector<unsigned char> a((size_t)w * h * 4), b(a.size());
+  glPixelStorei(GL_PACK_ALIGNMENT, 1);
+  glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, a.data());
+  for (int y = 0; y < h; y++) std::copy_n(&a[(size_t)(h - 1 - y) * w * 4], w * 4, &b[(size_t)y * w * 4]);
+  for (size_t i = 3; i < b.size(); i += 4) b[i] = 255;
+  writeFile(path, encodePng(b.data(), w, h));
+}
+bool App::exportPng(const std::string& path) {
+  Renderer::View v;
+  v.width = (int)graph.width, v.height = (int)graph.height;
+  v.surround = {0, 0, 0, 0};
+  renderer.render(1, *graph.result(), graph.background(), {graph.width, graph.height}, v);
+  auto px = renderer.read(1);
+  std::string data = encodePng(px.data(), v.width, v.height);
+  bool ok = !data.empty() && writeFile(path, data);
+  say(ok ? "Exported this moment as PNG" : "Could not write the PNG there");
+  return ok;
+}
+}  // namespace pp

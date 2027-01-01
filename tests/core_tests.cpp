@@ -1,0 +1,232 @@
+// Small self-contained checks for everything that does not need a window.
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+#include "core/graph.h"
+using namespace pp;
+
+static int failures = 0, checks = 0;
+#define CHECK(x) (checks++, (x) ? void() : (failures++, void(printf("FAILED %s:%d  %s\n", __FILE__, __LINE__, #x))))
+#define NEAR(a, b, tol) (checks++, std::fabs((a) - (b)) <= (tol) ? void() : (failures++, void(printf("FAILED %s:%d  %s = %g, expected %g\n", __FILE__, __LINE__, #a, (double)(a), (double)(b)))))
+
+static std::vector<float> tone(float hz, float amp, int offset = 0) {
+  std::vector<float> v(kFftSize);
+  for (int i = 0; i < kFftSize; i++) v[i] = amp * std::sin(kTau * hz * (i + offset) / 48000);
+  return v;
+}
+
+static void geometry() {
+  NEAR(contourLength(makeEllipse({}, 200, 200)[0]), kTau * 100, 0.5);
+  NEAR(contourLength(makeRect({}, 100, 50, 0)[0]), 300, 1e-3);
+  Mat m = Mat::translate(5, 7) * Mat::rotate(0.7f) * Mat::scaling(2, 3);
+  Vec2 p = m.inverse().apply(m.apply({3, 4}));
+  NEAR(p.x, 3, 1e-4), NEAR(p.y, 4, 1e-4);
+  // Adding an anchor must not change the curve.
+  Path e = makeEllipse({10, 20}, 300, 120);
+  float before = contourLength(e[0]);
+  CHECK(insertAnchor(e[0], 1, 0.3f) == 2 && e[0].pts.size() == 5);
+  NEAR(contourLength(e[0]), before, 0.3);
+  insertAnchor(e[0], (int)e[0].pts.size() - 1, 0.5f);  // closing segment
+  NEAR(contourLength(e[0]), before, 0.5);
+  int c, s; float t, d;
+  CHECK(nearestOnPath(makeRect({}, 100, 100, 0), {0, -60}, c, s, t, d));
+  NEAR(d, 10, 1e-2), CHECK(s == 0), NEAR(t, 0.5, 1e-2);
+  CHECK(pointInside(e, {10, 20}) && !pointInside(e, {300, 20}));
+}
+static void direction() {
+  Path e = makeEllipse({}, 200, 200);
+  NEAR(signedArea(e), kPi * 10000, 400);
+  reverse(e);
+  NEAR(signedArea(e), -kPi * 10000, 400);
+  NEAR(contourLength(e[0]), kTau * 100, 0.5);  // handles swapped correctly
+}
+static void trimming() {
+  Path c = makeEllipse({}, 200, 200);
+  float L = contourLength(c[0]);
+  NEAR(contourLength(trim(c, 0, 0.5f, 0)[0]), L / 2, 1);
+  NEAR(contourLength(trim(c, 0.25f, 0.5f, 0.9f)[0]), L / 4, 1);  // wraps the seam
+  CHECK(trim(c, 0.25f, 0.5f, 0.6f).size() == 1);
+  CHECK(trim(c, 0.3f, 0.3f, 0).empty());
+  CHECK(trim(c, 0, 1, 0.4f)[0].closed);
+  Contour line; line.pts = {{{0, 0}}, {{100, 0}}};
+  auto w = trim({line}, 0, 0.5f, 0.75f);
+  CHECK(w.size() == 2);
+  NEAR(contourLength(w[0]) + contourLength(w[1]), 50, 0.3);
+}
+static void warping() {
+  auto same = displace(makeRect({}, 200, 100, 0), 60, [](float, Vec2) { return 0.f; });
+  NEAR(contourLength(same[0]), 600, 0.5);  // corners survive resampling
+  auto big = displace(makeEllipse({}, 200, 200), 64, [](float, Vec2) { return 50.f; });
+  Rect r = bounds(big);
+  NEAR(r.size().x, 300, 1.5), NEAR(r.size().y, 300, 1.5);  // positive pushes outwards
+  Contour line; line.pts = {{{0, 0}}, {{100, 0}}};
+  auto l = displace({line}, 10, [](float u, Vec2) { return u >= 0 && u <= 1 ? 5.f : 999.f; });
+  CHECK(l[0].pts.size() == 11 && !l[0].closed);
+  NEAR(l[0].pts.back().p.x, 100, 1e-2);
+}
+static float area(const Path& p) {
+  float a = 0;
+  for (auto& c : p) { auto f = flatten(c, 0.05f); for (size_t i = 0; i < f.size(); i++) a += cross(f[i], f[(i + 1) % f.size()]) / 2; }
+  return std::fabs(a);
+}
+static void booleans() {
+  Path a = makeRect({0, 0}, 100, 100, 0), b = makeRect({50, 0}, 100, 100, 0);
+  NEAR(area(booleanOp(a, b, BoolOp::Union)), 15000, 5);
+  NEAR(area(booleanOp(a, b, BoolOp::Subtract)), 5000, 5);
+  NEAR(area(booleanOp(a, b, BoolOp::Intersect)), 5000, 5);
+  NEAR(area(booleanOp(a, b, BoolOp::Exclude)), 10000, 5);
+  NEAR(area(offsetPath(a, 10, false)), 14400, 10);
+  NEAR(area(offsetPath(a, -10, true)), 6400, 10);
+}
+static void audio() {
+  AudioAnalyzer an;
+  auto run = [&](float hz, float amp) { AudioAnalyzer a; AudioFrame f; for (int i = 0; i < 30; i++) f = a.process(tone(hz, amp, i * 800).data(), 48000, 1 / 60.f); return f; };
+  auto bass = run(70, 0.5f), mid = run(1000, 0.5f), hi = run(8000, 0.5f);
+  CHECK(bass.bass > 0.3f && bass.bass > 5 * bass.treble && bass.bass > 2 * bass.mid);
+  CHECK(mid.mid > 5 * mid.bass && mid.mid > 5 * mid.treble);
+  CHECK(hi.treble > 5 * hi.bass && hi.treble > 5 * hi.mid);
+  // Auto level: a quiet stream should move things nearly as much as a loud one.
+  NEAR(run(70, 0.05f).bass, bass.bass, 0.05);
+  std::vector<float> silence(kFftSize);
+  for (int i = 0; i < 60; i++) an.process(silence.data(), 48000, 1 / 60.f);
+  CHECK(an.frame().bass == 0 && an.frame().level == 0);
+  for (auto& v : silence) v = (rand() / (float)RAND_MAX - .5f) * 2e-5f;  // noise floor
+  an.process(silence.data(), 48000, 1 / 60.f);
+  CHECK(an.frame().level < 0.05f && an.frame().bass < 0.05f);
+}
+static int countBeats(float fps, bool hats) {  // 8 s at 120 BPM: 16 kicks
+  const int rate = 48000;
+  std::vector<float> song(rate * 8 + kFftSize);
+  for (size_t i = 0; i < song.size(); i++) {
+    float t = std::fmod((float)i / rate, 0.5f), h = std::fmod((float)i / rate, 0.25f);
+    song[i] = 0.7f * std::exp(-t * 14) * std::sin(kTau * (55 * t + 6 * (1 - std::exp(-t * 30))));
+    song[i] += 0.08f * std::sin(kTau * 220 * i / rate) + 0.06f * std::sin(kTau * 110 * i / rate);
+    if (hats) song[i] += 0.1f * std::exp(-h * 60) * (rand() / (float)RAND_MAX - .5f);
+  }
+  AudioAnalyzer a;
+  int beats = 0;
+  for (float t = 0; t < 8; t += 1 / fps) beats += a.process(&song[(size_t)(t * rate)], rate, 1 / fps).beat;
+  return beats;
+}
+static void beatDetection() {
+  for (float fps : {30.f, 60.f, 144.f}) {
+    int n = countBeats(fps, true);
+    printf("  beats at %g fps: %d of 16\n", fps, n);
+    CHECK(n >= 15 && n <= 17);
+  }
+}
+
+static void graphRules() {
+  Graph g;
+  Node *a = g.add("number"), *b = g.add("math"), *c = g.add("math"), *r = g.add("rect");
+  CHECK(g.connect(a->id, 0, b->id, 0));
+  CHECK(g.connect(b->id, 0, c->id, 0));
+  CHECK(!g.connect(c->id, 0, b->id, 2));  // loop
+  CHECK(!g.connect(r->id, 0, b->id, 2));  // a shape is not a number
+  CHECK(!g.connect(a->id, 0, a->id, 0));
+  a->in[0].n = 6, b->in[2].n = 7, c->in[1].n = 0, c->in[2].n = 0.5f;
+  FrameContext f;
+  g.evaluate(f);
+  NEAR(c->out[0].n, 42.5, 1e-4);
+  CHECK(g.connect(a->id, 0, c->id, 0) && g.links.size() == 2);  // replaces the old wire
+  Node* y = g.add("layers");
+  Node *s1 = g.add("star"), *s2 = g.add("ellipse");
+  CHECK(y->in.size() == 1);
+  g.connect(s1->id, 0, y->id, 0), g.connect(s2->id, 0, y->id, 1);
+  CHECK(y->in.size() == 3);
+  g.remove(s1->id);
+  CHECK(y->in.size() == 2 && g.linkInto(y->id, 0)->from == s2->id);
+  g.evaluate(f);
+  CHECK(y->out[0].s->items.size() == 1);
+}
+static void everyNodeSurvives() {
+  FrameContext f;
+  f.audio.waveform.assign(1024, 0.2f);
+  for (auto& v : f.audio.spectrum) v = 0.5f;
+  for (auto& d : nodeLibrary()) {
+    Graph g;
+    Node* src = placeObject(g, "star", {1, 1, 1, 1}, {1, 1, 1, 1}, 2);
+    Node* n = g.add(d.type);
+    for (size_t i = 0; i < d.in.size(); i++)
+      if (d.in[i].type == Type::Shape) g.connect(src->id, 0, n->id, (int)i);
+    for (float x : {0.5f, 0.f, 1.f, -3.f, 1e9f, NAN}) {  // defaults first, then ends, then nonsense
+      for (size_t i = 0; i < n->in.size(); i++)
+        if (n->pin((int)i).type == Type::Number)
+          n->in[i].n = x == 0.5f ? n->pin((int)i).def : x == 0 ? n->pin((int)i).min : x == 1 ? n->pin((int)i).max : x;
+      for (int k = 0; k < 3; k++) f.time += f.dt, f.beats += f.dt * 2, g.evaluate(f);
+      for (auto& o : n->out) {
+        if (o.type == Type::Number) CHECK(std::isfinite(o.n));
+        if (o.s && x >= 0 && x <= 1)
+          for (auto& it : o.s->items) { Rect b = bounds(it.path); CHECK(!b.valid() || std::isfinite(b.min.x + b.max.y)); }
+      }
+    }
+  }
+}
+static void saveAndLoad() {
+  Graph g = starterScene(), h;
+  std::string err;
+  CHECK(h.fromJson(g.toJson(), &err));
+  CHECK(h.toJson() == g.toJson());
+  CHECK(h.nodes.size() == g.nodes.size() && h.links.size() == g.links.size() && h.controls.size() == 5);
+  std::string before = h.toJson();
+  CHECK(!h.fromJson("{\"app\":\"other\"}", &err) && !h.fromJson("not json", &err));
+  CHECK(!h.fromJson("{\"app\":\"Pulsepath\",\"canvas\":[1,2]}", &err));
+  CHECK(h.toJson() == before);  // a bad file leaves the scene alone
+}
+static void midiLearn() {
+  Graph g = starterScene();
+  Control& c = g.controls[0];
+  Node* n = g.find(c.node);
+  float start = n->in[c.pin].n;
+  FrameContext f;
+  g.midiMessage(0, 21, 0.9f, false);
+  g.evaluate(f);
+  NEAR(n->in[c.pin].n, start, 1e-6);  // not learned yet
+  g.learning = 0;
+  g.midiMessage(2, 21, 1, false);
+  CHECK(g.learning == -1 && c.midiChannel == 2 && c.midiNumber == 21);
+  g.evaluate(f);
+  CHECK(n->in[c.pin].n > start && n->in[c.pin].n < c.max);  // glides, no jump
+  for (int i = 0; i < 120; i++) g.evaluate(f);
+  NEAR(n->in[c.pin].n, c.max, 1e-2);
+  g.midiMessage(0, 21, 0, false);  // other channel
+  for (int i = 0; i < 60; i++) g.evaluate(f);
+  NEAR(n->in[c.pin].n, c.max, 1e-2);
+  Graph h;
+  CHECK(h.fromJson(g.toJson()) && h.controls[0].midiNumber == 21 && h.controls[0].midiChannel == 2);
+}
+static void triggers() {
+  Graph g;
+  Node* k = g.add("counter");
+  FrameContext f;
+  for (int i = 0; i < 3; i++) k->in[0].n = 1, g.evaluate(f), g.evaluate(f);  // a click lasts one frame
+  NEAR(k->out[0].n, 3, 0);
+  k->in[0].n = 1, g.evaluate(f);
+  NEAR(k->out[0].n, 0, 0);
+  Node* e = g.add("envelope");
+  g.evaluate(f);
+  NEAR(e->out[0].n, 0, 0);
+  e->in[0].n = 1;
+  for (int i = 0; i < 2; i++) g.evaluate(f);
+  CHECK(e->out[0].n > 0.8f);
+  for (int i = 0; i < 60; i++) g.evaluate(f);
+  NEAR(e->out[0].n, 0, 1e-3);
+}
+static void svg() {
+  Graph g = starterScene();
+  FrameContext f;
+  f.audio.bass = 1;
+  g.evaluate(f);
+  std::string s = exportSvg(g);
+  CHECK(s.find("<svg") != s.npos && s.find("radialGradient") != s.npos && s.find("feGaussianBlur") != s.npos);
+  CHECK(s.find("nan") == s.npos && s.find("inf") == s.npos);
+  FILE* o = fopen("test_export.svg", "wb");
+  fwrite(s.data(), 1, s.size(), o), fclose(o);
+}
+
+int main() {
+  geometry(), direction(), trimming(), warping(), booleans(), audio(), beatDetection(), graphRules(), everyNodeSurvives(), saveAndLoad(), midiLearn(), triggers(), svg();
+  printf("%d node types. %d checks, %d failed\n", (int)nodeLibrary().size(), checks, failures);
+  return failures != 0;
+}
