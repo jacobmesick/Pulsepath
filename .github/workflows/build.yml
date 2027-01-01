@@ -66,7 +66,37 @@ jobs:
           path: |
             check/*.png
             check/*.mp4
+      - name: Make the installer, install, open a scene and uninstall
+        timeout-minutes: 4
+        env:
+          GALLIUM_DRIVER: llvmpipe
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $nsis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          if (!(Test-Path $nsis)) { choco install nsis -y --no-progress | Out-Null }
+          & $nsis /V2 /DVERSION=0.7.0 "/DEXE=$PWD\build\PulsePath.exe" "/DOUT=$PWD\PulsePath-setup.exe" installer\pulsepath.nsi
+          if ($LASTEXITCODE) { exit 1 }
+          $dir = "$env:LOCALAPPDATA\Programs\PulsePath"
+          Start-Process .\PulsePath-setup.exe '/S' -Wait
+          if (!(Test-Path "$dir\PulsePath.exe")) { 'not installed'; exit 1 }
+          copy mesa\x64\*.dll $dir
+          copy tests\corner.pulse "$env:TEMP\My scene.pulse"
+          Start-Process "$env:TEMP\My scene.pulse"  # the way a double-click does
+          Start-Sleep 15
+          $app = Get-Process PulsePath -ErrorAction SilentlyContinue
+          if (!$app) { 'opening a scene did not start the program'; exit 1 }
+          "window: $($app.MainWindowTitle)"
+          if ($app.MainWindowTitle -notlike 'My scene*') { exit 1 }
+          Start-Process "$dir\Uninstall.exe" "/S _?=$dir" -Wait
+          if (!(Test-Path "$dir\PulsePath.exe")) { 'removed a program that was open'; exit 1 }
+          Stop-Process $app
+          Start-Sleep 2
+          Start-Process "$dir\Uninstall.exe" "/S _?=$dir" -Wait
+          if (Test-Path "$dir\PulsePath.exe") { 'still there after uninstalling'; exit 1 }
+          exit 0
       - uses: actions/upload-artifact@v4
         with:
           name: PulsePath-windows
-          path: build/PulsePath.exe
+          path: |
+            build/PulsePath.exe
+            PulsePath-setup.exe
