@@ -914,13 +914,14 @@ ImportResult importSvg(const string& bytes) {
   return Reader(x).run();
 }
 
-const char* const kImportExtensions[] = {"svg", nullptr};
+const char* const kImportExtensions[] = {"svg", "ai", "pdf", nullptr};
 ImportResult importFile(const string& name, const string& bytes) {
   ImportResult r;
   if (bytes.empty()) return r.error = "That file is empty or can't be read.", r;
   if (bytes.size() > ImportLimits::kBytes) return r.error = "That file is too large to import (over 50 MB).", r;
   if ((unsigned char)bytes[0] == 0x1f && (unsigned char)bytes[1] == 0x8b) return r.error = "This is a compressed SVG (.svgz). Save it as a plain .svg first.", r;
-  r = importSvg(bytes);
+  const size_t pdf = bytes.substr(0, 1024).find("%PDF-");
+  r = pdf != string::npos ? importPdf(bytes) : importSvg(bytes);
   r.art.name = name;
   return r;
 }

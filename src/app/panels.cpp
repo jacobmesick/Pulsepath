@@ -187,15 +187,14 @@ static void inspector(App& a) {
 
 void drawProperties(App& a) {
   ImGui::Begin("Properties");
-  ImGui::SeparatorText("Live controls");
   if (a.graph.controls.empty()) {
     ImGui::PushStyleColor(ImGuiCol_Text, ui::kDim);
     ImGui::TextWrapped("Nothing here yet. Select a node and click the circle beside any setting to put it on this panel.");
     ImGui::PopStyleColor();
   }
   for (int i = 0; i < (int)a.graph.controls.size(); i++) controlRow(a, i);
-  ImGui::Dummy({0, px(6)});
-  ImGui::SeparatorText("Selected node");
+  ImGui::End();
+  ImGui::Begin("Selected node");
   inspector(a);
   ImGui::End();
 }
