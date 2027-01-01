@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(Pulsepath VERSION 0.1.0 LANGUAGES C CXX)
+project(Pulsepath VERSION 0.7.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(NOT CMAKE_BUILD_TYPE)
@@ -87,6 +87,7 @@ add_executable(PulsePath WIN32 ${app_src} "${FONT_HEADER}" "${WALLPAPER_HEADER}"
 target_include_directories(PulsePath PRIVATE src src/app "${CMAKE_BINARY_DIR}/gen")
 target_link_libraries(PulsePath PRIVATE pulsepath_core thirdparty)
 if(WIN32)
+  target_sources(PulsePath PRIVATE assets/icon.rc)  # GLFW looks for this one for the window
   target_link_libraries(PulsePath PRIVATE spout mfuuid strmiids ole32 uuid shell32 advapi32)
 endif()
 if(MSVC)

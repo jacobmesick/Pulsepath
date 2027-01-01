@@ -1,6 +1,17 @@
-# PulsePath
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/logo/pulsepath-logo-for-dark-background.svg">
+  <img alt="PulsePath" src="assets/logo/pulsepath-logo-for-light-background.svg" height="90">
+</picture>
 
 A vector drawing program for Windows that moves to music. You draw shapes on a canvas, and nodes beside it decide how they look, repeat, bend and react to whatever your computer is playing. Any setting can go on the Properties panel and be learned by a MIDI knob.
+
+## Get it
+
+Download the installer from [Releases](https://github.com/jacobmesick/Pulsepath/releases/latest) and run it. It needs no administrator password.
+
+Windows may say "Windows protected your PC", because the installer isn't signed yet. Choose **More info**, then **Run anyway**.
+
+It needs 64-bit Windows 10 or newer and a graphics card with OpenGL 4.2. AMD, Intel and NVIDIA all do; most PCs from about 2013 on have it.
 
 ## Using it
 
@@ -49,6 +60,10 @@ From Linux, for Windows (`clang`, `mingw-w64`, `ninja-build`):
     cmake -S . -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-windows-cross.cmake
     ninja -C build
 
+The installer is made with [NSIS](https://nsis.sourceforge.io), on Windows or Linux:
+
+    makensis -DVERSION=0.7.0 -DEXE=<full path to PulsePath.exe> -DOUT=<full path to the installer to write> installer/pulsepath.nsi
+
 ## Where things are
 
 - `src/core`: shapes, node library (`nodes.cpp`), graph, audio analysis, SVG. No window or graphics card needed, so this is what the tests cover.
@@ -58,4 +73,4 @@ From Linux, for Windows (`clang`, `mingw-w64`, `ninja-build`):
 
 To add a node, add one entry to `src/core/nodes.cpp`. It appears in the menu, the graph, the panel, MIDI Learn and saved files with no other changes.
 
-The interface font is IBM Plex Sans Condensed (SIL Open Font License, `assets/OFL.txt`).
+The licenses of the libraries and the font PulsePath uses are in `installer/third-party-licenses.txt`.
