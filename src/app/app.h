@@ -1,4 +1,5 @@
 #pragma once
+#include <chrono>
 #include <deque>
 #include <set>
 #include <string>
@@ -68,8 +69,8 @@ struct App {
   // document
   std::string file;
   std::string status;
-  double statusUntil = -1;
-  void say(const std::string& s) { status = s, statusUntil = 0; }  // the clock starts when it is first shown, which can be after a long file dialog
+  std::chrono::steady_clock::time_point statusUntil{};
+  void say(const std::string& s) { status = s, statusUntil = std::chrono::steady_clock::now() + std::chrono::seconds(4); }  // ImGui's clock stands still while a file dialog is open
 
   // undo: whole-scene snapshots, taken once an edit has settled
   std::deque<std::string> undo, redo;
