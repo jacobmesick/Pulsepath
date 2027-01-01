@@ -168,7 +168,7 @@ void drawPalette(App& a) {
     if (ImGui::IsItemClicked(1)) applyColor(a, c, true);
     if (c.a > 0) swatchBackground(dl, p, q, c);
     else dl->AddRectFilled(p, q, IM_COL32(236, 237, 240, 255), px(2)), dl->AddLine({p.x + px(3), q.y - px(3)}, {q.x - px(3), p.y + px(3)}, IM_COL32(214, 51, 68, 255), px(2));
-    dl->AddRect(p, q, ImGui::IsItemHovered() ? IM_COL32_WHITE : IM_COL32(0, 0, 0, 90), px(2), 0, ImGui::IsItemHovered() ? px(2) : 1);
+    dl->AddRect(p, q, ImGui::IsItemHovered() ? ui::kGoldBright : IM_COL32(0, 0, 0, 90), px(2), 0, ImGui::IsItemHovered() ? px(2) : 1);
     if (dragging < 0) ui::tooltip(tip);
   };
 

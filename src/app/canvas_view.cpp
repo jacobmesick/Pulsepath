@@ -1,5 +1,7 @@
 // The drawing canvas: tools, selection handles, and Bezier editing.
+#include <algorithm>
 #include <cmath>
+#include <map>
 
 #include "app.h"
 #include "imgui_internal.h"
@@ -17,7 +19,7 @@ struct Overlay {  // maps between the canvas and the selected node's own space
   Mat local;                  // node local space (before X, Y, Rotation) -> canvas
   bool valid = false;
 };
-enum class Drag { None, Pan, Move, Corner, Rotate, Anchor, HandleIn, HandleOut, Marquee, Create, PenHandle };
+enum class Drag { None, Pan, Move, Corner, Rotate, ManyScale, ManyRotate, SelectBox, Anchor, HandleIn, HandleOut, Marquee, Create, PenHandle };
 struct State {
   Drag drag = Drag::None;
   Vec2 start, last;  // canvas space
@@ -27,6 +29,9 @@ struct State {
   Vec2 fixed;
   bool moved = false;
   int creating = 0;
+  struct Part { Node before; Mat toCanvas; };
+  std::vector<Part> parts;  // several shapes being resized or turned together
+  Rect box;                 // around them when the drag began
 } st;
 
 int pinOf(const Node& n, const char* name) { return n.inputIndex(name); }
@@ -74,7 +79,9 @@ int hitItem(App& a, Vec2 q, float tolerance) {
   }
   return 0;
 }
-void drawOutline(ImDrawList* dl, const Path& p, const Mat& m, ImU32 col, float w) {
+constexpr ImU32 kEdge = IM_COL32(0, 0, 0, 150);  // around gold lines, so they also show on gold artwork
+void drawOutline(ImDrawList* dl, const Path& p, const Mat& m, ImU32 col, float w, bool edge = true) {
+  if (edge) drawOutline(dl, p, m, kEdge, w + px(2), false);
   for (auto& c : p)
     for (int i = 0; i < c.segments(); i++) {
       Vec2 q[4];
@@ -85,8 +92,37 @@ void drawOutline(ImDrawList* dl, const Path& p, const Mat& m, ImU32 col, float w
     }
 }
 void square(ImDrawList* dl, Vec2 p, float r, bool on) {
+  float e = r + px(1.3f);
+  dl->AddRectFilled({p.x - e, p.y - e}, {p.x + e, p.y + e}, kEdge);
   dl->AddRectFilled({p.x - r, p.y - r}, {p.x + r, p.y + r}, on ? ui::kAccent : IM_COL32_WHITE);
   dl->AddRect({p.x - r, p.y - r}, {p.x + r, p.y + r}, on ? IM_COL32_WHITE : ui::kAccent, 0, 0, 1.5f);
+}
+Rect boundsOn(const Overlay& o) {  // on the canvas
+  Rect r;
+  for (auto& c : o.own->path)
+    for (int i = 0; i < c.segments(); i++) {
+      Vec2 q[4];
+      segment(c, i, q);
+      for (int k = 0; k <= 8; k++) {
+        float t = k / 8.f, s = 1 - t;
+        r.add(o.toCanvas.apply(q[0] * (s * s * s) + q[1] * (3 * s * s * t) + q[2] * (3 * s * t * t) + q[3] * (t * t * t)));
+      }
+    }
+  return r;
+}
+// What a click on a shape selects: the shape, or the whole closed group it belongs to.
+std::set<int> picked(const App& a, int hit, int* group = nullptr) {
+  Node* n = a.graph.find(hit);
+  if (!n) return {};
+  int whole = 0;
+  for (const Group* g = a.graph.findGroup(n->group); g; g = a.graph.findGroup(g->parent)) {
+    if (g->id == a.insideGroup) break;
+    if (!g->open) whole = g->id;
+  }
+  if (group) *group = whole;
+  if (!whole) return {hit};
+  auto m = a.graph.members(whole);
+  return {m.begin(), m.end()};
 }
 Vec2 snapAngle(Vec2 d) {
   float a = std::round(std::atan2(d.y, d.x) / (kPi / 4)) * (kPi / 4);
@@ -157,8 +193,8 @@ void drawToolbar(App& a) {
     if (ImGui::InvisibleButton("t", {w, w})) a.setTool(t);
     bool on = a.tool == t;
     auto* dl = ImGui::GetWindowDrawList();
-    if (on || ImGui::IsItemHovered()) dl->AddRectFilled(p, {p.x + w, p.y + w}, on ? IM_COL32(77, 163, 255, 70) : IM_COL32(255, 255, 255, 18), px(4));
-    icon(dl, t, {p.x + w / 2, p.y + w / 2}, on ? IM_COL32_WHITE : IM_COL32(190, 194, 202, 255));
+    if (on || ImGui::IsItemHovered()) dl->AddRectFilled(p, {p.x + w, p.y + w}, on ? ui::gold(70) : IM_COL32(255, 255, 255, 18), px(4));
+    icon(dl, t, {p.x + w / 2, p.y + w / 2}, on ? ui::kGoldBright : IM_COL32(188, 187, 184, 255));
     ui::tooltip(tip);
     ImGui::PopID();
   }
@@ -231,14 +267,47 @@ static void interact(App& a, ImDrawList* dl, Vec2 origin, bool hovered) {
       corner[0] = lv.apply(lb.min), corner[1] = lv.apply({lb.max.x, lb.min.y}), corner[2] = lv.apply(lb.max), corner[3] = lv.apply({lb.min.x, lb.max.y});
       Vec2 top = (corner[0] + corner[1]) * 0.5f;
       rot = top + normalize(top - (corner[2] + corner[3]) * 0.5f) * px(22);
-      for (int i = 0; i < 4; i++) dl->AddLine(iv(corner[i]), iv(corner[(i + 1) % 4]), IM_COL32(77, 163, 255, 140), 1);
-      dl->AddLine(iv(top), iv(rot), IM_COL32(77, 163, 255, 140), 1);
+      for (int i = 0; i < 4; i++) dl->AddLine(iv(corner[i]), iv(corner[(i + 1) % 4]), kEdge, px(2.4f)), dl->AddLine(iv(corner[i]), iv(corner[(i + 1) % 4]), ui::gold(190), 1);
+      dl->AddLine(iv(top), iv(rot), kEdge, px(2.4f)), dl->AddLine(iv(top), iv(rot), ui::gold(190), 1);
       for (auto& c : corner) square(dl, c, px(4), false);
-      dl->AddCircleFilled(iv(rot), px(4.5f), IM_COL32_WHITE);
+      dl->AddCircleFilled(iv(rot), px(5.8f), kEdge), dl->AddCircleFilled(iv(rot), px(4.5f), IM_COL32_WHITE);
       dl->AddCircle(iv(rot), px(4.5f), ui::kAccent, 0, 1.5f);
     }
+    // Several shapes, or a group: one box that moves, resizes and turns them together.
+    Rect many;
+    Vec2 manyCorner[4], manyRot{};
+    if (a.selection.size() > 1)
+      for (int id : a.selection)
+        if (Overlay q = overlayFor(a, id); q.valid)
+          if (Rect r = boundsOn(q); r.valid()) many.add(r.min), many.add(r.max);
+    const bool boxed = many.valid() && a.selection.size() > 1;
+    if (boxed) {
+      Vec2 k[4] = {many.min, {many.max.x, many.min.y}, many.max, {many.min.x, many.max.y}};
+      for (int i = 0; i < 4; i++) manyCorner[i] = view.apply(k[i]);
+      Vec2 top = (manyCorner[0] + manyCorner[1]) * 0.5f;
+      manyRot = top - Vec2{0, px(22)};
+      for (int pass = 0; pass < 2; pass++) {
+        ImU32 col = pass ? ui::gold(190) : kEdge;
+        float w = pass ? 1.f : px(2.4f);
+        dl->AddRect(iv(manyCorner[0]), iv(manyCorner[2]), col, 0, 0, w), dl->AddLine(iv(top), iv(manyRot), col, w);
+      }
+      for (auto& c : manyCorner) square(dl, c, px(4), false);
+      dl->AddCircleFilled(iv(manyRot), px(5.8f), kEdge), dl->AddCircleFilled(iv(manyRot), px(4.5f), IM_COL32_WHITE);
+      dl->AddCircle(iv(manyRot), px(4.5f), ui::kAccent, 0, 1.5f);
+    }
+    bool reachedIn = false;
     if (click) {
       bool took = false;
+      if (boxed) {
+        auto grabAll = [&](Drag k) {
+          begin(k), took = true, st.box = many, st.parts.clear();
+          for (int id : a.selection)
+            if (Overlay q = overlayFor(a, id); q.valid) st.parts.push_back({*q.node, q.toCanvas});
+        };
+        if (length(mouse - manyRot) < grab) grabAll(Drag::ManyRotate);
+        for (int i = 0; i < 4 && !took; i++)
+          if (length(mouse - manyCorner[i]) < grab) grabAll(Drag::ManyScale), st.fixed = unview.apply(manyCorner[(i + 2) % 4]);
+      }
       if (handles) {
         if (length(mouse - rot) < grab) begin(Drag::Rotate), took = true;
         for (int i = 0; i < 4 && !took; i++)
@@ -249,16 +318,27 @@ static void interact(App& a, ImDrawList* dl, Vec2 origin, bool hovered) {
           }
       }
       if (!took) {
-        int hit = hitItem(a, m, 4 / a.zoom);
+        int hit = hitItem(a, m, 4 / a.zoom), group = 0;
+        if (Node* n = a.graph.find(hit); !n || !a.graph.isInside(n->group, a.insideGroup)) a.insideGroup = 0;
+        std::set<int> pick = picked(a, hit, &group);
+        if (dbl && group) {  // reach into the group, one level at a time
+          a.insideGroup = group, reachedIn = true;
+          pick = picked(a, hit);
+          a.selection = pick;
+        }
         if (io.KeyShift && hit) {
-          if (!a.selection.erase(hit)) a.selection.insert(hit);
+          bool all = std::all_of(pick.begin(), pick.end(), [&](int id) { return a.selection.count(id); });
+          for (int id : pick) all ? (void)a.selection.erase(id) : (void)a.selection.insert(id);
+        } else if (!hit) {  // drag from an empty spot to pick everything inside a box
+          if (!io.KeyShift) a.selection.clear();
+          begin(Drag::SelectBox);
         } else {
-          if (!a.selection.count(hit)) a.select(hit);
-          if (hit) o = overlayFor(a, hit), begin(Drag::Move);
+          if (!a.selection.count(hit)) a.selection = pick;
+          o = overlayFor(a, hit), begin(Drag::Move);
         }
       }
     }
-    if (dbl && o.valid && o.node->def->type == "path") a.setTool(Tool::Node);
+    if (dbl && !reachedIn && o.valid && o.node->def->type == "path") a.setTool(Tool::Node);
     bool isDrag = st.moved || length(m - st.start) * a.zoom >= px(3);  // otherwise it is still a click
     if (st.drag == Drag::Move && isDrag && length(m - st.last) > 0) {
       Vec2 d = st.moved ? m - st.last : m - st.start;
@@ -270,6 +350,50 @@ static void interact(App& a, ImDrawList* dl, Vec2 origin, bool hovered) {
           setNum(a, *q.node, "Y", get(*q.node, "Y") + s.y);
         }
       st.last = m;
+    }
+    if (st.drag == Drag::SelectBox && isDrag) {
+      st.moved = true;
+      Rect box;
+      box.add(st.start), box.add(m);
+      dl->AddRectFilled(iv(view.apply(box.min)), iv(view.apply(box.max)), ui::gold(24));
+      dl->AddRect(iv(view.apply(box.min)), iv(view.apply(box.max)), ui::gold(200));
+      if (ImGui::IsMouseReleased(0)) {
+        std::map<int, Rect> all;  // what each object drew, copies included
+        for (auto& it : a.graph.result()->items)
+          if (Rect q = bounds(it.path); q.valid() && it.opacity >= 0.02f) all[it.source].add(q.min), all[it.source].add(q.max);
+        for (auto& [id, q] : all)
+          if (q.min.x >= box.min.x && q.min.y >= box.min.y && q.max.x <= box.max.x && q.max.y <= box.max.y)
+            for (int k : picked(a, id)) a.selection.insert(k);
+      }
+    }
+    if ((st.drag == Drag::ManyScale || st.drag == Drag::ManyRotate) && isDrag) {
+      st.moved = true;
+      float k = 1, deg = 0;
+      Mat t;
+      if (st.drag == Drag::ManyScale) {
+        Vec2 was = st.start - st.fixed;
+        k = std::clamp(dot(m - st.fixed, was) / std::max(1e-3f, dot(was, was)), 0.01f, 100.f);
+        t = Mat::translate(st.fixed.x, st.fixed.y) * Mat::scaling(k, k) * Mat::translate(-st.fixed.x, -st.fixed.y);
+      } else {
+        Vec2 c = st.box.center(), p0 = st.start - c, p1 = m - c;
+        deg = (std::atan2(p1.y, p1.x) - std::atan2(p0.y, p0.x)) * 180 / kPi;
+        if (io.KeyShift) deg = std::round(deg / 15) * 15;
+        t = Mat::translate(c.x, c.y) * Mat::rotate(deg * kPi / 180) * Mat::translate(-c.x, -c.y);
+      }
+      for (auto& part : st.parts) {
+        Node* n = a.graph.find(part.before.id);
+        if (!n || !part.toCanvas.invertible()) continue;
+        // Each shape's own middle travels with the group; its size and angle follow.
+        Vec2 at{get(part.before, "X"), get(part.before, "Y")}, mid = at;
+        if (n->def->type == "path") mid = mid + bounds(part.before.path).center();
+        Vec2 d = part.toCanvas.inverse().apply(t.apply(part.toCanvas.apply(mid))) - mid;
+        setNum(a, *n, "X", at.x + d.x), setNum(a, *n, "Y", at.y + d.y);
+        const bool flipped = part.toCanvas.a * part.toCanvas.d - part.toCanvas.b * part.toCanvas.c < 0;
+        if (deg != 0) setNum(a, *n, "Rotation", std::remainder(get(part.before, "Rotation") + (flipped ? -deg : deg), 360.f));
+        if (k != 1)
+          for (const char* size : {"Width", "Height", "Radius", "Corner", "Scale"})
+            if (pinOf(*n, size) >= 0) setNum(a, *n, size, get(part.before, size) * k);
+      }
     }
     if (st.drag == Drag::Rotate && o.node) {
       // Measure in the node's output space, so transforms further along don't matter.
@@ -331,7 +455,7 @@ static void interact(App& a, ImDrawList* dl, Vec2 origin, bool hovered) {
               Vec2 h = out ? q.out : q.in;
               if (length(h) < 1e-3f) continue;
               Vec2 e = lv.apply(q.p + h);
-              dl->AddLine(iv(s), iv(e), IM_COL32(77, 163, 255, 190), 1);
+              dl->AddLine(iv(s), iv(e), ui::gold(190), 1);
               dl->AddCircleFilled(iv(e), px(3.6f), IM_COL32_WHITE);
               dl->AddCircle(iv(e), px(3.6f), ui::kAccent, 0, 1.5f);
               test(e, out ? Drag::HandleOut : Drag::HandleIn, c, i);
@@ -406,7 +530,7 @@ static void interact(App& a, ImDrawList* dl, Vec2 origin, bool hovered) {
       if (st.drag == Drag::Marquee) {
         Vec2 s = view.apply(st.start);
         ImVec2 lo{std::min(s.x, mouse.x), std::min(s.y, mouse.y)}, hi{std::max(s.x, mouse.x), std::max(s.y, mouse.y)};
-        dl->AddRectFilled(lo, hi, IM_COL32(77, 163, 255, 30)), dl->AddRect(lo, hi, ui::kAccent);
+        dl->AddRectFilled(lo, hi, ui::gold(30)), dl->AddRect(lo, hi, ui::kAccent);
         for (int c = 0; c < (int)P.size(); c++)
           for (int i = 0; i < (int)P[c].pts.size(); i++) {
             Vec2 q = lv.apply(P[c].pts[i].p);
@@ -456,7 +580,7 @@ static void interact(App& a, ImDrawList* dl, Vec2 origin, bool hovered) {
     } else if (!k.empty() && hovered && !overFirst) {
       Vec2 q[4] = {k.back().p, k.back().p + k.back().out, at, at};
       for (auto& v : q) v = view.apply(v);
-      dl->AddBezierCubic(iv(q[0]), iv(q[1]), iv(q[2]), iv(q[3]), IM_COL32(77, 163, 255, 120), px(1.3f));
+      dl->AddBezierCubic(iv(q[0]), iv(q[1]), iv(q[2]), iv(q[3]), ui::gold(120), px(1.3f));
     }
     if (!k.empty()) {
       drawOutline(dl, {a.pen}, view, ui::kAccent, px(1.6f));
@@ -464,7 +588,7 @@ static void interact(App& a, ImDrawList* dl, Vec2 origin, bool hovered) {
       Anchor& q = k.back();
       if (length(q.out) > 0) {
         Vec2 s = view.apply(q.p), e1 = view.apply(q.p + q.out), e2 = view.apply(q.p + q.in);
-        dl->AddLine(iv(e1), iv(e2), IM_COL32(77, 163, 255, 190), 1);
+        dl->AddLine(iv(e1), iv(e2), ui::gold(190), 1);
         dl->AddCircleFilled(iv(e1), px(3.4f), IM_COL32_WHITE), dl->AddCircleFilled(iv(e2), px(3.4f), IM_COL32_WHITE);
         square(dl, s, px(3.6f), true);
       }
@@ -534,7 +658,7 @@ void drawCanvas(App& a) {
   lastSize = size;
   float z = a.zoom;
   Vec2 p = a.pan;
-  unsigned tex = renderView(a, 0, size, true, {0.082f, 0.085f, 0.094f, 1});
+  unsigned tex = renderView(a, 0, size, true, {0.055f, 0.055f, 0.058f, 1});
   ImGui::InvisibleButton("surface", iv(size), ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonMiddle);
   bool hovered = ImGui::IsItemHovered() || (ImGui::IsItemActive() && ImGui::IsMouseHoveringRect(iv(origin), iv(origin + size)));
   if (ImGui::IsItemActivated()) ImGui::SetWindowFocus();

@@ -91,6 +91,8 @@ void Graph::remove(int id) {
   std::erase_if(links, [&](const Link& l) { return l.from == id || l.to == id; });
   std::erase_if(controls, [&](const Control& c) { return c.node == id; });
   std::erase_if(nodes, [&](auto& n) { return n->id == id; });
+  for (auto& g : groups) std::erase_if(g.shown, [&](auto& s) { return s.first == id; });
+  pruneGroups();
   learning = -1;
   for (int t : touched)
     if (Node* n = find(t)) normalizeRepeats(*n);
@@ -141,6 +143,107 @@ bool Graph::connect(int from, int fp, int to, int tp) {
 void Graph::disconnect(int to, int tp) {
   std::erase_if(links, [&](const Link& l) { return l.to == to && l.toPin == tp; });
   if (Node* n = find(to)) normalizeRepeats(*n);
+}
+
+// --- groups ------------------------------------------------------------------
+Group* Graph::findGroup(int id) {
+  for (auto& g : groups)
+    if (g.id == id) return &g;
+  return nullptr;
+}
+bool Graph::isInside(int group, int ancestor) const {
+  for (size_t hops = 0; group && hops <= groups.size(); hops++) {
+    if (group == ancestor) return true;
+    const Group* g = findGroup(group);
+    group = g ? g->parent : 0;
+  }
+  return false;
+}
+std::vector<int> Graph::members(int group) const {
+  std::vector<int> out;
+  for (auto& n : nodes)
+    if (isInside(n->group, group)) out.push_back(n->id);
+  return out;
+}
+int Graph::groupOf(const std::set<int>& ids) const {
+  for (auto& g : groups) {  // the outermost, when one holds nothing but another
+    auto m = members(g.id);
+    if (m.size() != ids.size() || !std::equal(ids.begin(), ids.end(), std::set<int>(m.begin(), m.end()).begin())) continue;
+    int id = g.id;
+    for (const Group* p = findGroup(g.parent); p && members(p->id).size() == ids.size(); p = findGroup(p->parent)) id = p->id;
+    return id;
+  }
+  return 0;
+}
+Group* Graph::groupNodes(const std::set<int>& ids) {
+  std::set<int> in;
+  for (int id : ids)
+    if (find(id)) in.insert(id);
+  if (in.empty()) return nullptr;
+  auto whole = [&](int group) {  // everything in it was picked
+    for (int id : members(group))
+      if (!in.count(id)) return false;
+    return true;
+  };
+  // The new group goes into the deepest group that holds all of them, and around groups picked whole.
+  int parent = find(*in.begin())->group;
+  auto holdsAll = [&](int g) { return std::all_of(in.begin(), in.end(), [&](int id) { return isInside(find(id)->group, g); }); };
+  while (parent && (!holdsAll(parent) || whole(parent))) parent = findGroup(parent)->parent;
+  Group made;
+  made.id = nextId_++, made.parent = parent;
+  for (auto& g : groups)
+    if (g.parent == parent && !members(g.id).empty() && whole(g.id)) g.parent = made.id;
+  for (int id : in) {
+    Node* n = find(id);
+    bool kept = false;  // already came along inside a whole group
+    for (auto& g : groups) kept |= g.parent == made.id && isInside(n->group, g.id);
+    if (!kept) n->group = made.id;
+  }
+  groups.push_back(made);
+  pruneGroups();
+  return findGroup(made.id);
+}
+void Graph::ungroup(int id) {
+  Group* g = findGroup(id);
+  if (!g) return;
+  const int up = g->parent;
+  for (auto& n : nodes)
+    if (n->group == id) n->group = up;
+  for (auto& k : groups)
+    if (k.parent == id) k.parent = up;
+  std::erase_if(groups, [&](const Group& k) { return k.id == id; });
+}
+void Graph::moveToGroup(const std::set<int>& ids, int group) {
+  if (group && !findGroup(group)) return;
+  for (int id : ids)
+    if (Node* n = find(id)) n->group = group;
+  pruneGroups();
+}
+void Graph::pruneGroups() {
+  for (auto& g : groups) std::erase_if(g.shown, [&](auto& s) { Node* n = find(s.first); return !n || !isInside(n->group, g.id); });
+  std::erase_if(groups, [&](const Group& g) { return members(g.id).empty(); });  // outer ones are empty too if inner ones are
+}
+void Graph::copyGroups(const std::map<int, int>& copies) {
+  std::map<int, int> made;
+  const size_t before = groups.size();
+  for (size_t i = 0; i < before; i++) {
+    auto m = members(groups[i].id);
+    std::erase_if(m, [&](int id) { return std::any_of(copies.begin(), copies.end(), [&](auto& c) { return c.second == id; }); });
+    if (m.empty() || !std::all_of(m.begin(), m.end(), [&](int id) { return copies.count(id); })) continue;
+    Group g = groups[i];
+    made[g.id] = nextId_;
+    g.id = nextId_++;
+    for (auto& s : g.shown) s.first = copies.at(s.first);
+    groups.push_back(g);
+  }
+  for (size_t i = before; i < groups.size(); i++)
+    if (auto p = made.find(groups[i].parent); p != made.end()) groups[i].parent = p->second;
+  for (auto& [from, to] : copies) {
+    Node *a = find(from), *b = find(to);
+    if (!a || !b) continue;
+    auto g = made.find(a->group);
+    b->group = g == made.end() ? a->group : g->second;
+  }
 }
 
 std::vector<Node*> Graph::order() const {
@@ -270,6 +373,7 @@ std::string Graph::toJson() const {
     json k{{"id", n->id}, {"type", n->def->type}, {"pos", {n->pos.x, n->pos.y}}};
     if (!n->name.empty()) k["name"] = n->name;
     if (n->collapsed) k["collapsed"] = true;
+    if (n->group) k["group"] = n->group;
     json v = json::object();
     for (size_t i = 0; i < n->def->in.size(); i++) {
       const Pin& p = n->def->in[i];
@@ -298,6 +402,13 @@ std::string Graph::toJson() const {
     json w{{"from", l.from}, {"out", a->def->out[l.fromPin].name}, {"to", l.to}, {"in", b->pin(l.toPin).name}};
     if (b->pin(l.toPin).repeats) w["slot"] = l.toPin - (int)b->def->in.size() + 1;
     j["wires"].push_back(w);
+  }
+  if (!groups.empty()) j["groups"] = json::array();
+  for (auto& g : groups) {
+    json k{{"id", g.id}, {"name", g.name}, {"open", g.open}, {"tint", g.tint}};
+    if (g.parent) k["parent"] = g.parent;
+    for (auto [n, p] : g.shown) k["shown"].push_back({{"node", n}, {"in", find(n)->pin(p).name}});
+    j["groups"].push_back(k);
   }
   j["panel"] = json::array();
   for (auto& c : controls) {
@@ -330,6 +441,7 @@ bool Graph::fromJson(const std::string& text, std::string* error) {
       maxId = std::max(maxId, n->id);
       n->name = k.value("name", "");
       n->collapsed = k.value("collapsed", false);
+      n->group = k.value("group", 0);
       for (auto& [key, v] : k.at("values").items()) {
         int i = n->inputIndex(key);
         if (i < 0) continue;
@@ -347,6 +459,24 @@ bool Graph::fromJson(const std::string& text, std::string* error) {
       // Keep running state (LFO phase, smoothing) across undo.
       if (Node* old = find(n->id); old && old->def == n->def) n->state = old->state;
     }
+    for (auto& k : j.value("groups", json::array())) {
+      Group q;
+      q.id = k.at("id"), q.parent = k.value("parent", 0);
+      q.name = k.value("name", q.name), q.open = k.value("open", false), q.tint = k.value("tint", 0);
+      for (auto& s : k.value("shown", json::array()))
+        if (Node* n = g.find(s.at("node")))
+          if (int i = n->inputIndex(s.at("in")); i >= 0) q.shown.push_back({n->id, i});
+      maxId = std::max(maxId, q.id);
+      g.groups.push_back(q);
+    }
+    for (auto& n : g.nodes)
+      if (!g.findGroup(n->group)) n->group = 0;
+    for (auto& q : g.groups) {  // never trust a file: no missing parents, no circles
+      int up = q.parent;
+      for (size_t hops = 0; up && up != q.id && hops <= g.groups.size(); hops++) up = g.findGroup(up) ? g.findGroup(up)->parent : 0;
+      if (up || !g.findGroup(q.parent)) q.parent = 0;
+    }
+    g.pruneGroups();
     g.nextId_ = maxId + 1;
     for (auto& w : j.at("wires")) {
       Node *a = g.find(w.at("from")), *b = g.find(w.at("to"));
@@ -410,6 +540,7 @@ Node* placeObject(Graph& g, const std::string& type, Color fill, Color stroke, f
   style->in[1].c = fill, style->in[2].c = stroke, style->in[3].n = sw;
   int styleId = style->id;
   int shapeId = g.add(type, base - Vec2{500, 0})->id;
+  for (int id : {styleId, shapeId}) g.find(id)->group = g.find(layersId)->group;
   g.connect(shapeId, 0, styleId, 0);
   g.connect(styleId, 0, layersId, slot);
   return g.find(shapeId);
