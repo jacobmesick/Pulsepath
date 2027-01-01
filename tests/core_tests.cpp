@@ -4,6 +4,7 @@
 #include <cstring>
 
 #include "core/graph.h"
+#include "core/replay.h"
 using namespace pp;
 
 static int failures = 0, checks = 0;
@@ -228,6 +229,71 @@ static void decimals() {
   NEAR(run(0.123456f, 4), 0.435f, 1e-6);
   CHECK(h.fromJson(g.toJson()) && h.nodes[0]->in[3].n == 0.25f && h.nodes[0]->in[7].n == 4);
 }
+static void replay() {
+  // Frames: even at any screen rate, 60 a second at most.
+  for (double hz : {60.0, 59.94, 75.0, 144.0, 240.0}) {
+    FrameClock c;
+    int n = 0, gaps = 0;
+    int64_t before = -1;
+    double t = 5;
+    for (int i = 0; i < hz * 10; i++) {
+      t += 1 / hz;
+      int64_t k = c.next(t + 0.003 * std::sin(i * 2.7));  // with wobble
+      if (k < 0) continue;
+      if (before >= 0 && k != before + 1) gaps++;
+      CHECK(k > before);
+      before = k, n++;
+    }
+    CHECK(n >= 595 && n <= 602 && gaps <= 2);
+  }
+  FrameClock slow;  // fewer pictures than 60: real times are kept
+  int64_t a = slow.next(2), b = slow.next(2.1);
+  CHECK(b - a == 6);
+
+  // Packets: a clip starts at a key picture, covers what was asked, and old ones go.
+  PacketRing r;
+  for (int i = 0; i < 90 * 60; i++) r.add({std::vector<uint8_t>(100), i, i % 30 == 7});
+  CHECK(r.seconds() >= 60 && r.seconds() <= 60.6 && r.bytes() < 3640 * 100);
+  for (double s : {15.0, 30.0, 45.0, 60.0}) {
+    auto p = r.last(s);
+    double len = (p.back()->frame + 1 - p.front()->frame) / 60.0;
+    CHECK(p.front()->key && len >= s && len <= s + 0.55);
+  }
+  PacketRing few;
+  few.add({{}, 1, false});
+  CHECK(few.last(15).empty());
+  few.add({{}, 2, true}), few.add({{}, 3, false});
+  CHECK(few.last(15).size() == 2);
+
+  // Sound: in place, with gaps kept silent.
+  AudioHistory h;
+  std::vector<float> chunk(960, 0.5f);
+  double t = 10;
+  for (int i = 0; i < 100; i++) t += 0.01, h.write(chunk.data(), 480, t + 0.008 * std::sin(i * 1.3));
+  t += 2;  // nothing playing
+  for (int i = 0; i < 100; i++) t += 0.01, h.write(chunk.data(), 480, t);
+  auto s = h.read(9.5, 14.5);
+  CHECK(s.size() == 5 * 48000 * 2);
+  auto at = [&](double sec) { return s[(size_t)((sec - 9.5) * 48000) * 2]; };
+  CHECK(at(9.8) == 0 && at(10.1) > 16000 && at(10.9) > 16000 && at(12) == 0 && at(12.9) == 0 && at(13.1) > 16000 && at(13.9) > 16000 && at(14.2) == 0);
+  for (int i = 0; i < 9000; i++) t += 0.01, h.write(chunk.data(), 480, t);  // more than fits
+  s = h.read(t - 60, t);
+  int silent = 0;
+  for (auto v : s) silent += v == 0;
+  CHECK(silent == 0);
+  CHECK(h.read(1, 2).size() == 96000 && h.read(1, 2)[500] == 0);
+
+  int w, e;
+  replaySize(1920, 1080, w, e); CHECK(w == 1920 && e == 1080);
+  replaySize(7680, 4320, w, e); CHECK(w == 3840 && e == 2160);
+  replaySize(1081, 1921, w, e); CHECK(w % 2 == 0 && e % 2 == 0 && w >= 1080 && w <= 1082);
+  replaySize(16, 16, w, e); CHECK(w == 256 && e == 256);
+  replaySize(8192, 16, w, e); CHECK(w == 3840 && e >= 64);
+
+  std::vector<uint8_t> au{0, 0, 0, 1, 9, 16, 0, 0, 0, 1, 0x67, 1, 2, 3, 0, 0, 0, 1, 0x68, 4, 5, 0, 0, 1, 0x65, 9, 9, 9};
+  CHECK((h264Header(au) == std::vector<uint8_t>{0, 0, 0, 1, 0x67, 1, 2, 3, 0, 0, 0, 1, 0x68, 4, 5}));
+  CHECK(h264Header({0, 0, 1, 0x65, 1}).empty() && h264Header({}).empty());
+}
 static void palettes() {
   Palette p{{1, 0, 0, 1}, {0, 1, 0, 1}, {0, 0, 1, 1}};
   NEAR(samplePalette(p, 0, 0, true).r, 1, 0);
@@ -309,7 +375,7 @@ static void svg() {
 }
 
 int main() {
-  geometry(), direction(), trimming(), warping(), booleans(), audio(), beatDetection(), graphRules(), everyNodeSurvives(), saveAndLoad(), midiLearn(), decimals(), palettes(), triggers(), svg();
+  geometry(), direction(), trimming(), warping(), booleans(), audio(), beatDetection(), graphRules(), everyNodeSurvives(), saveAndLoad(), midiLearn(), decimals(), replay(), palettes(), triggers(), svg();
   printf("%d node types. %d checks, %d failed\n", (int)nodeLibrary().size(), checks, failures);
   return failures != 0;
 }

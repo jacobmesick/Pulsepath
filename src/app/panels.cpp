@@ -268,6 +268,26 @@ void drawMenuBar(App& a) {
     else ImGui::TextDisabled("Not sending");
     ImGui::EndMenu();
   }
+  if (ImGui::BeginMenu("Replay")) {
+    Replay& r = a.replay;
+    const bool can = Replay::supported() && r.on && r.error().empty();
+    for (int i = 1; i <= 4; i++) {
+      char label[40], key[8];
+      snprintf(label, sizeof label, "Save the last %d seconds", i * 15), snprintf(key, sizeof key, "F%d", i + 4);
+      if (ImGui::MenuItem(label, key, false, can && !r.saving())) a.saveReplay(i * 15);
+    }
+    ImGui::Separator();
+    if (ImGui::MenuItem("Save with a MIDI button...", nullptr, false, can)) a.addReplayButton();
+    ui::tooltip("Adds a Save Replay node, which waits for a pad or button");
+    if (ImGui::MenuItem("Show my clips", nullptr, false, Replay::supported())) a.openClips();
+    ImGui::Separator();
+    ImGui::MenuItem("Keep the last minute ready", nullptr, &r.on, Replay::supported());
+    ui::tooltip("Records the canvas and the sound to memory all the time. Nothing goes to disk until you save.");
+    if (!Replay::supported()) ImGui::TextDisabled("Needs Windows");
+    else if (!r.error().empty()) ImGui::TextColored({0.95f, 0.5f, 0.4f, 1}, "%s", r.error().c_str());
+    else if (r.on && !r.encoder().empty()) ImGui::TextDisabled("%.0f s ready, %.0f MB, %s", r.seconds(), r.megabytes(), r.encoder().c_str());
+    ImGui::EndMenu();
+  }
   if (ImGui::BeginMenu("Audio")) {
     if (ImGui::IsWindowAppearing()) a.sources = a.capture.sources();
     for (auto& s : a.sources)
@@ -314,6 +334,8 @@ void handleShortcuts(App& a) {
   ctrlBefore = io.KeyCtrl, shiftBefore = io.KeyShift;
   if (ImGui::IsKeyPressed(ImGuiKey_F11, false)) a.outputOnly = !a.outputOnly;
   if (a.outputOnly && ImGui::IsKeyPressed(ImGuiKey_Escape)) a.outputOnly = false;
+  for (int i = 0; i < 4; i++)  // works while typing and in Output only, because the moment passes
+    if (ImGui::IsKeyPressed((ImGuiKey)(ImGuiKey_F5 + i), false)) a.saveReplay(15 * (i + 1));
   if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) && ImGui::GetCurrentContext()->OpenPopupStack.Size > 0 && pending == Pending::None)
     ImGui::ClosePopupToLevel(0, true);
   if (io.WantTextInput || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) return;

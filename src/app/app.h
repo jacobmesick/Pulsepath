@@ -7,6 +7,7 @@
 #include "imgui.h"
 #include "io/audio_capture.h"
 #include "io/midi_input.h"
+#include "io/replay.h"
 #include "io/spout_output.h"
 #include "renderer.h"
 
@@ -20,6 +21,7 @@ enum class Tool { Select, Node, Pen, Rect, Ellipse, Polygon, Star, Hand };
 enum class Layout { Beside, Below, Stacked, Count };  // where the nodes go; Count means "leave it"
 
 struct App {
+  Replay replay;  // first, because the sound card's thread writes to it until capture has stopped
   Graph graph;
   FrameContext frame;
   AudioAnalyzer analyzer;
@@ -50,7 +52,7 @@ struct App {
   SpoutOutput spout;
   bool spoutOn = true;
   bool spoutTransparent = false;  // leave the background out, so the picture can sit over other video
-  void sendSpout();
+  void sendPicture();  // to Spout and the replay buffer
 
   // graph view
   Vec2 graphPan{30, 30};
@@ -75,6 +77,10 @@ struct App {
   void doUndo();
   void doRedo();
   void resetHistory();
+
+  void saveReplay(double seconds);
+  void addReplayButton();  // a Save Replay node, on the Properties panel and waiting for a MIDI pad
+  void openClips();        // shows the folder in Explorer
 
   void deleteSelection();
   void duplicateSelection();

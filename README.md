@@ -13,6 +13,7 @@ A vector drawing program for Windows that moves to music. You draw shapes on a c
 - **Sound**: it follows your default speakers. The Audio menu has other sources and a test beat.
 - **Output only**: F11 shows just the picture, full screen. Esc returns.
 - **Live output**: PulsePath appears as a Spout source in Resolume, HeavyM and OBS (OBS needs its [Spout2 plugin](https://github.com/Off-World-Live/obs-spout2-plugin)). It sends the canvas at full size, without the interface. The Output menu turns it off or leaves the background out.
+- **Replay**: the last minute of canvas and sound is always in memory. F5, F6, F7 and F8 save the last 15, 30, 45 or 60 seconds as an MP4 in Videos\PulsePath. The Replay menu does the same, and can wait for a MIDI pad. It uses the graphics card's own encoder (NVENC on NVIDIA).
 - **Export**: File > Export SVG or PNG saves the current moment.
 
 ## Status
@@ -26,8 +27,8 @@ A vector drawing program for Windows that moves to music. You draw shapes on a c
 | SVG and PNG export | Working. Combine keeps true curves; Offset turns them into fine straight segments |
 | Spout output | Working. Checked on Windows with a software graphics driver, not yet with Resolume, OBS or HeavyM |
 | NDI output | Not planned unless another computer has to receive the picture |
-| Replay buffer (15, 30, 45, 60 s) | Next |
-| Wallpaper Engine export | Planned |
+| Replay buffer (15, 30, 45, 60 s) | Working. Checked on Windows with Windows' own encoder, not yet with NVENC |
+| Wallpaper Engine export | Next |
 
 ## Building
 
@@ -48,7 +49,7 @@ From Linux, for Windows (`clang`, `mingw-w64`, `ninja-build`):
 
 - `src/core`: shapes, node library (`nodes.cpp`), graph, audio analysis, SVG. No window or graphics card needed, so this is what the tests cover.
 - `src/app`: the interface. `renderer.cpp` is the only file that draws with Skia.
-- `src/io`: desktop audio, MIDI input and Spout output.
+- `src/io`: desktop audio, MIDI input, Spout output and the replay buffer.
 
 To add a node, add one entry to `src/core/nodes.cpp`. It appears in the menu, the graph, the panel, MIDI Learn and saved files with no other changes.
 
