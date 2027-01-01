@@ -405,6 +405,16 @@ static void wallpaper() {
   CHECK(!g.controls.empty());
   for (auto& c : g.controls) CHECK(p.find("\"" + wallpaperKey(c) + "\"") != std::string::npos && p.find("\"" + c.label + "\"") != std::string::npos);
 
+  // MIDI nodes become settings, once for each knob, starting where the knob stands.
+  Node *k1 = g.add("midicc"), *k2 = g.add("midicc"), *pad = g.add("midinote");
+  k1->in[1].n = k2->in[1].n = 21, k1->name = "Filter", pad->in[1].n = 36;
+  MidiState m;
+  m.cc[0][21] = 0.5f;
+  auto q = wallpaperFiles(g, "x", "", m);
+  const std::string& s = q["project.json"];
+  CHECK(s.find("\"cc0_21\"") != std::string::npos && s.find("\"cc0_21\"") == s.rfind("\"cc0_21\"") && s.find("\"Filter\"") != std::string::npos && s.find("\"note0_36\"") != std::string::npos);
+  CHECK(s.find("\"Background\"") != std::string::npos && q["scene.js"].find("\"midi\":[0,21,0,0.5]") != std::string::npos);
+
   // A spectrum alone must give much the same music as the samples it came from.
   AudioAnalyzer full, bands;
   float sum[2][4] = {};

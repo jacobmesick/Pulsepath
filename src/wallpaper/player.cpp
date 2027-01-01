@@ -34,6 +34,10 @@ EMSCRIPTEN_KEEPALIVE void pp_number(int node, int pin, float v) {
 EMSCRIPTEN_KEEPALIVE void pp_color(int node, int pin, float r, float g, float b) {
   if (Node* n = graph.find(node); n && pin >= 0 && pin < (int)n->in.size()) n->in[pin].c = {r, g, b, n->in[pin].c.a};
 }
+// Stands in for a MIDI controller, which cannot reach a wallpaper.
+EMSCRIPTEN_KEEPALIVE void pp_midi(int channel, int number, int note, float v) {
+  if (channel >= 0 && channel < 16 && number >= 0 && number < 128) (note ? frame.midi.note : frame.midi.cc)[channel][number] = v;
+}
 // Header: length, width, height, background. Then each item.
 EMSCRIPTEN_KEEPALIVE float* pp_frame(float dt) {
   frame.dt = dt, frame.time += dt;
@@ -56,6 +60,7 @@ EMSCRIPTEN_KEEPALIVE float* pp_frame(float dt) {
     if (!r.valid() || !std::isfinite(r.min.x + r.min.y + r.max.x + r.max.y)) continue;
     list.insert(list.end(), {(float)it.blend, it.opacity, it.glow, it.glowStrength, stroke ? it.strokeWidth : 0, (float)it.cap, (float)it.join});
     put(it.fill, r), put(it.stroke, r);
+    list.insert(list.end(), {r.min.x, r.min.y, r.max.x, r.max.y});
     const size_t count = list.size();
     list.push_back(0);
     for (auto& c : it.path) {

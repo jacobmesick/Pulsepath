@@ -29,7 +29,7 @@ It needs 64-bit Windows 10 or newer and a graphics card with OpenGL 4.2. AMD, In
 - **Live output**: PulsePath appears as a Spout source in Resolume, HeavyM and OBS (OBS needs its [Spout2 plugin](https://github.com/Off-World-Live/obs-spout2-plugin)). It sends the canvas at full size, without the interface. The Output menu turns it off or leaves the background out.
 - **Replay**: the last minute of canvas and sound is always in memory. F5, F6, F7 and F8 save the last 15, 30, 45 or 60 seconds as an MP4 in Videos\PulsePath. The Replay menu does the same, and can wait for a MIDI pad. It uses the graphics card's own encoder (NVENC on NVIDIA).
 - **Export**: File > Export SVG or PNG saves the current moment.
-- **Wallpaper Engine**: File > Add to Wallpaper Engine makes a live wallpaper that moves to your music, and puts it straight in its Installed list. What is on the Properties panel becomes the wallpaper's settings. Without Wallpaper Engine on the same computer, Export wallpaper folder writes the files; drag `index.html` onto Create Wallpaper in its editor. MIDI knobs stay at the value they had when you exported.
+- **Wallpaper Engine**: File > Add to Wallpaper Engine makes a live wallpaper that moves to your music, and puts it straight in its Installed list. What is on the Properties panel becomes the wallpaper's settings. Without Wallpaper Engine on the same computer, Export wallpaper folder writes the files; drag `index.html` onto Create Wallpaper in its editor. So do the background color and every MIDI Knob and MIDI Note node, because a controller can't reach a wallpaper. They start where they stood when you exported.
 
 ## Status
 
