@@ -7,6 +7,7 @@
 #include "imgui.h"
 #include "io/audio_capture.h"
 #include "io/midi_input.h"
+#include "io/spout_output.h"
 #include "renderer.h"
 
 namespace pp {
@@ -40,6 +41,12 @@ struct App {
   Contour pen;  // the path being drawn
   std::set<std::pair<int, int>> anchors;  // selected (contour, anchor)
   bool outputOnly = false;
+
+  // live output to other programs
+  SpoutOutput spout;
+  bool spoutOn = true;
+  bool spoutTransparent = false;  // leave the background out, so the picture can sit over other video
+  void sendSpout();
 
   // graph view
   Vec2 graphPan{30, 30};

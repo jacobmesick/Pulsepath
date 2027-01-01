@@ -248,6 +248,17 @@ void drawMenuBar(App& a) {
     ui::tooltip("Just the picture, full screen. OBS can capture this window.");
     ImGui::EndMenu();
   }
+  if (ImGui::BeginMenu("Output")) {
+    ImGui::MenuItem("Send to Spout", nullptr, &a.spoutOn, SpoutOutput::supported());
+    ui::tooltip("Live picture for Resolume, OBS, HeavyM and other programs that receive Spout");
+    ImGui::MenuItem("Transparent background", nullptr, &a.spoutTransparent, a.spoutOn);
+    ui::tooltip("Sends the shapes without the background, to lay them over other video");
+    ImGui::Separator();
+    if (a.spout.sending()) ImGui::TextDisabled("Sending as \"%s\", %d x %d", a.spout.name().c_str(), a.spout.width(), a.spout.height());
+    else if (a.spoutOn && !a.spout.error().empty()) ImGui::TextColored({0.95f, 0.5f, 0.4f, 1}, "%s", a.spout.error().c_str());
+    else ImGui::TextDisabled("Not sending");
+    ImGui::EndMenu();
+  }
   if (ImGui::BeginMenu("Audio")) {
     if (ImGui::IsWindowAppearing()) a.sources = a.capture.sources();
     for (auto& s : a.sources)

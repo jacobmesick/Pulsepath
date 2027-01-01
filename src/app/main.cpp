@@ -9,8 +9,17 @@
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
 #ifdef _WIN32
-#include <windows.h>
+#define GLFW_EXPOSE_NATIVE_WIN32
+#include <GLFW/glfw3native.h>
+// On laptops with two graphics chips, run on the fast one. Spout can only share
+// pictures between programs that use the same chip.
+extern "C" {
+__declspec(dllexport) DWORD NvOptimusEnablement = 1;
+__declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+}
 #endif
+#include <chrono>
+#include <thread>
 
 using namespace pp;
 
@@ -20,6 +29,43 @@ static void fail(const char* text) {
 #endif
   fprintf(stderr, "%s\n", text);
 }
+
+// One step of everything that is not the interface: listen, animate, send the picture out.
+struct Engine {
+  App& app;
+  bool fixedStep;
+  double last = glfwGetTime();
+  std::vector<float> samples = std::vector<float>(kFftSize);
+
+  void step() {
+    double now = glfwGetTime();
+    float dt = fixedStep ? 1 / 60.f : (float)std::min(now - last, 0.1);
+    last = now;
+    FrameContext& f = app.frame;
+    f.dt = dt;
+    f.time += dt;
+    f.bpm = app.graph.bpm;
+    f.beats += dt * f.bpm / 60;
+    f.width = app.graph.width, f.height = app.graph.height;
+    app.capture.latest(samples.data(), dt);
+    f.audio = app.analyzer.process(samples.data(), app.capture.sampleRate(), dt);
+    for (auto& e : app.midi.poll(now)) {
+      (e.note ? f.midi.note : f.midi.cc)[e.channel][e.number] = e.value;
+      app.graph.midiMessage(e.channel, e.number, e.value, e.note);
+    }
+    app.graph.evaluate(f);
+    app.sendSpout();
+  }
+};
+
+#ifdef _WIN32
+// Windows stops the main loop while a window is dragged or resized and while a file
+// dialog is open. This timer still fires then, so the live output never freezes on stage.
+static Engine* engine = nullptr;
+static void CALLBACK keepAlive(HWND, UINT, UINT_PTR, DWORD) {
+  if (engine && glfwGetTime() - engine->last > 0.025) engine->step();
+}
+#endif
 
 static void dockLayout(ImGuiID root) {  // first run: canvas with the nodes beside it
   ImGui::DockBuilderRemoveNode(root);
@@ -39,16 +85,17 @@ static void dockLayout(ImGuiID root) {  // first run: canvas with the nodes besi
 }
 
 int main(int argc, char** argv) {
-  // Automation flags, used by the tests: --test-beat, --frames N, --shot file.png, --size WxH, --output, --empty
+  // Automation flags, used by the tests: --test-beat, --frames N, --shot file.png, --size WxH, --output, --empty, --no-spout
   const char* shot = nullptr;
   int frames = 0, width = 1600, height = 900;
-  bool testBeat = false, output = false, empty = false;
+  bool testBeat = false, output = false, empty = false, spout = true;
   std::string openPath, pngPath, svgPath;
   for (int i = 1; i < argc; i++) {
     auto next = [&] { return i + 1 < argc ? argv[++i] : ""; };
     if (!strcmp(argv[i], "--test-beat")) testBeat = true;
     else if (!strcmp(argv[i], "--output")) output = true;
     else if (!strcmp(argv[i], "--empty")) empty = true;
+    else if (!strcmp(argv[i], "--no-spout")) spout = false;
     else if (!strcmp(argv[i], "--frames")) frames = atoi(next());
     else if (!strcmp(argv[i], "--shot")) shot = next();
     else if (!strcmp(argv[i], "--png")) pngPath = next();
@@ -90,6 +137,7 @@ int main(int argc, char** argv) {
     app.newScene(!empty);
     if (!openPath.empty()) app.open(openPath);
     app.outputOnly = output;
+    app.spoutOn = spout;
     app.sources = app.capture.sources();
     if (testBeat || !app.capture.start(app.sources.front())) {
       std::string why = app.capture.error();
@@ -97,31 +145,21 @@ int main(int argc, char** argv) {
       if (!testBeat) app.say(why + " Using the test beat instead.");
     }
 
-    std::vector<float> samples(kFftSize);
-    double last = glfwGetTime();
+    Engine eng{app, frames > 0};
+#ifdef _WIN32
+    engine = &eng;
+    if (!frames) SetTimer(glfwGetWin32Window(window), 1, 10, keepAlive);
+#endif
     bool wasOutput = false;
     int px_ = 0, py_ = 0, pw = width, ph = height, n = 0;
     std::string title;
     while (!glfwWindowShouldClose(window) && (!frames || n++ < frames)) {
       glfwPollEvents();
-      double now = glfwGetTime();
-      float dt = frames ? 1 / 60.f : (float)std::min(now - last, 0.1);
-      last = now;
-
-      // --- signals in ---
-      FrameContext& f = app.frame;
-      f.dt = dt;
-      f.time += dt;
-      f.bpm = app.graph.bpm;
-      f.beats += dt * f.bpm / 60;
-      f.width = app.graph.width, f.height = app.graph.height;
-      app.capture.latest(samples.data(), dt);
-      f.audio = app.analyzer.process(samples.data(), app.capture.sampleRate(), dt);
-      for (auto& e : app.midi.poll(now)) {
-        (e.note ? f.midi.note : f.midi.cc)[e.channel][e.number] = e.value;
-        app.graph.midiMessage(e.channel, e.number, e.value, e.note);
+      eng.step();
+      if (glfwGetWindowAttrib(window, GLFW_ICONIFIED)) {  // nothing to draw, but keep sending
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        continue;
       }
-      app.graph.evaluate(f);
 
       // --- interface ---
       ImGui_ImplOpenGL3_NewFrame();
@@ -175,6 +213,11 @@ int main(int argc, char** argv) {
     if (!pngPath.empty()) app.exportPng(pngPath);
     if (!svgPath.empty()) app.exportSvgFile(svgPath);
     if (frames) printf("evaluate %.2f ms, draw %.2f ms, %.0f fps\n", app.graph.evalMs, app.renderer.lastMs, ImGui::GetIO().Framerate);
+#ifdef _WIN32
+    KillTimer(glfwGetWin32Window(window), 1);
+    engine = nullptr;
+#endif
+    app.spout.stop();
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplGlfw_Shutdown();
     ImGui::DestroyContext();

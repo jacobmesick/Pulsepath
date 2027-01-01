@@ -16,6 +16,37 @@ jobs:
         run: cmake --build build --config Release --parallel
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure
+      # GitHub's machines have no graphics card, so Mesa stands in for the OpenGL driver.
+      - name: Get a software graphics driver
+        run: |
+          curl.exe -sSfL -o mesa.7z https://github.com/pal1000/mesa-dist-win/releases/download/26.3.3/mesa3d-26.3.3-release-msvc.7z
+          if ((Get-FileHash mesa.7z).Hash -ne '13E1EAC06EAE95235D9FC539479E76249AAE620073DB2A9F3724C25A4D92F48C') { throw 'Mesa download does not match' }
+          7z x mesa.7z -omesa x64\opengl32.dll x64\libgallium_wgl.dll | Out-Null
+          mkdir check | Out-Null
+          copy mesa\x64\*.dll, build\Release\PulsePath.exe, build\Release\spout_receive.exe check
+      - name: Run the program and receive its Spout output
+        timeout-minutes: 5
+        working-directory: check
+        env:
+          GALLIUM_DRIVER: llvmpipe
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $bad = 0
+          foreach ($state in '', 'minimize', 'drag') {
+            $app = Start-Process .\PulsePath.exe '--test-beat' -PassThru -RedirectStandardError "log-$state.txt"
+            .\spout_receive.exe PulsePath "received-$state.png" 30 $state
+            if ($LASTEXITCODE) { $bad = 1; Get-Content "log-$state.txt" }
+            if ($app.HasExited) { $bad = 1; "the program stopped with code $($app.ExitCode)" } else { Stop-Process $app }
+            Start-Sleep 1
+          }
+          Start-Process .\PulsePath.exe '--test-beat --frames 60 --shot window.png' -Wait
+          if (!(Test-Path window.png)) { $bad = 1; 'no window picture' }
+          exit $bad
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: check-pictures
+          path: check/*.png
       - uses: actions/upload-artifact@v4
         with:
           name: PulsePath-windows
