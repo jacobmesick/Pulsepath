@@ -26,6 +26,7 @@
     for (const c of scene.controls) {
       if (!p[c.key]) continue;
       const v = p[c.key].value;
+      if (c.midi) { engine._pp_midi(c.midi[0], c.midi[1], c.midi[2], Number(v)); continue; }
       if (typeof v === 'string' && v.trim().indexOf(' ') > 0) engine._pp_color(c.node, c.pin, ...v.trim().split(/\s+/).map(Number));
       else if (isFinite(Number(v))) engine._pp_number(c.node, c.pin, Number(v));
     }
@@ -38,6 +39,89 @@
     const g = d[i] === 2 ? ctx.createLinearGradient(x0, y0, x1, y1) : ctx.createRadialGradient(x0, y0, 0, x0, y0, Math.max(0.01, Math.hypot(x1 - x0, y1 - y0)));
     g.addColorStop(0, rgba(d, i + 1, 1)), g.addColorStop(1, rgba(d, i + 5, 1));
     return g;
+  }
+
+  function pen(c, it) {
+    if (it.fill) c.fillStyle = it.fill;
+    if (it.stroke) c.strokeStyle = it.stroke, c.lineWidth = it.width, c.lineCap = caps[it.cap], c.lineJoin = joins[it.join], c.miterLimit = 4;
+  }
+
+  // Blurring every glow by itself is slow. So whatever glows is drawn small onto shared sheets,
+  // each sheet is blurred once, and every glow is then cut out of its sheet. PulsePath does the same.
+  const sheets = [], kSheet = 4096, kSigma = 3, kPad = 10;
+  function sheetAt(n, width, height) {
+    const s = sheets[n] || (sheets[n] = { sharp: document.createElement('canvas'), soft: document.createElement('canvas') });
+    height = Math.ceil(height / 256) * 256;
+    for (const c of [s.sharp, s.soft]) if (c.width < width || c.height < height || c.width * c.height > width * height * 3) c.width = width, c.height = height;
+    return s;
+  }
+  function makeGlows(items, d, scale, ox, oy, w, h) {
+    const found = new Map(), tiles = [];
+    for (const it of items) {
+      const sigma = it.glow / 2 * scale, k = kSigma / sigma;
+      if (!(it.glow > 0.5 && it.strength > 0) || k > 2) continue;
+      for (const part of ['fill', 'stroke']) {
+        if (!it[part]) continue;
+        const r = 1 + (part === 'stroke' ? it.width / 2 * (it.join === 0 ? 4 : 1.5) * scale : 0), far = sigma * 3;
+        const box = [d[it.box] * scale + ox - r, d[it.box + 1] * scale + oy - r, d[it.box + 2] * scale + ox + r, d[it.box + 3] * scale + oy + r];
+        const x0 = Math.max(box[0], -far), y0 = Math.max(box[1], -far), x1 = Math.min(box[2], w + far), y1 = Math.min(box[3], h + far);
+        const entry = found.get(it) || {};
+        found.set(it, entry);
+        if (x1 <= x0 || y1 <= y0) { entry[part] = null; continue; }
+        const t = { it, part, k, x0, y0, cut: x0 > box[0] || y0 > box[1] || x1 < box[2] || y1 < box[3], iw: (x1 - x0) * k, ih: (y1 - y0) * k };
+        t.w = Math.ceil(t.iw + kPad * 2), t.h = Math.ceil(t.ih + kPad * 2);
+        if (t.w <= kSheet && t.h <= kSheet) tiles.push(t);
+      }
+    }
+    if (!tiles.length) return found;
+    tiles.sort(function (a, b) { return b.h - a.h; });
+    // Only as wide as needed, because the blur works on the whole sheet.
+    let area = 0, widest = 0;
+    for (const t of tiles) area += t.w * t.h, widest = Math.max(widest, t.w);
+    const width = Math.min(kSheet, Math.ceil(Math.max(widest, Math.sqrt(area * 1.2)) / 256) * 256), heights = [0];
+    let x = 0, y = 0, row = 0;
+    for (const t of tiles) {
+      if (x + t.w > width) x = 0, y += row, row = 0;
+      if (y + t.h > kSheet) heights.push(0), x = y = row = 0;
+      t.x = x, t.y = y, t.sheet = heights.length - 1;
+      x += t.w, row = Math.max(row, t.h);
+      heights[t.sheet] = Math.max(heights[t.sheet], y + row);
+    }
+    const pens = heights.map(function (height, n) {
+      const c = sheetAt(n, width, height).sharp.getContext('2d');
+      c.setTransform(1, 0, 0, 1, 0, 0), c.clearRect(0, 0, c.canvas.width, c.canvas.height);
+      return c;
+    });
+    for (const t of tiles) {
+      const c = pens[t.sheet];
+      if (t.cut) c.save(), c.setTransform(1, 0, 0, 1, 0, 0), c.beginPath(), c.rect(t.x + kPad, t.y + kPad, t.iw, t.ih), c.clip();
+      t.place = [scale * t.k, 0, 0, scale * t.k, (ox - t.x0) * t.k + t.x + kPad, (oy - t.y0) * t.k + t.y + kPad];
+      c.setTransform(...t.place);
+      pen(c, t.it);
+      if (typeof t.it[t.part] !== 'string') c[t.part + 'Style'] = '#fff';  // a gradient is laid over the glow below
+      c[t.part](t.it.shape);
+      if (t.cut) c.restore();
+      const k = scale * t.k;  // from the sheet to the scene's own units
+      found.get(t.it)[t.part] = { sheet: sheets[t.sheet].soft, k, x: t.x + 1, y: t.y + 1, w: t.iw + 2 * kPad - 2, h: t.ih + 2 * kPad - 2,
+                                  left: (t.x0 - ox) / scale - (kPad - 1) / k, top: (t.y0 - oy) / scale - (kPad - 1) / k };
+    }
+    heights.forEach(function (height, n) {
+      const c = sheets[n].soft.getContext('2d');
+      c.globalCompositeOperation = 'copy', c.filter = 'blur(' + kSigma + 'px)';
+      c.setTransform(1, 0, 0, 1, 0, 0), c.drawImage(sheets[n].sharp, 0, 0);
+      c.filter = 'none';
+      for (const t of tiles) {
+        if (t.sheet !== n || typeof t.it[t.part] === 'string') continue;
+        c.save();
+        c.beginPath(), c.rect(t.x, t.y, t.w, t.h), c.clip();
+        c.globalCompositeOperation = 'source-in', c.fillStyle = t.it[t.part];
+        c.setTransform(...t.place);
+        const k = scale * t.k;
+        c.fillRect((t.x0 - ox) / scale - kPad * 2 / k, (t.y0 - oy) / scale - kPad * 2 / k, (t.w + kPad * 4) / k, (t.h + kPad * 4) / k);
+        c.restore();
+      }
+    });
+    return found;
   }
 
   function draw(dt) {
@@ -54,30 +138,36 @@
     ctx.save();
     ctx.setTransform(scale, 0, 0, scale, (w - d[1] * scale) / 2, (h - d[2] * scale) / 2);
     ctx.beginPath(), ctx.rect(0, 0, d[1], d[2]), ctx.clip();
+    const ox = (w - d[1] * scale) / 2, oy = (h - d[2] * scale) / 2, items = [];
     for (let i = 7; i < d.length;) {
-      const opacity = d[i + 1], glow = d[i + 2], strength = d[i + 3], width = d[i + 4];
-      const fill = d[i + 7] > 0 ? paint(d, i + 7) : null, stroke = width > 0 && d[i + 20] > 0 ? paint(d, i + 20) : null;
-      ctx.globalCompositeOperation = blends[d[i]];
-      if (stroke) ctx.lineWidth = width, ctx.lineCap = caps[d[i + 5]], ctx.lineJoin = joins[d[i + 6]], ctx.miterLimit = 4;
-      const shape = new Path2D();
-      let n = d[i + 33];
-      for (i += 34; n > 0; n--) {
+      const it = { blend: d[i], opacity: d[i + 1], glow: d[i + 2], strength: d[i + 3], width: d[i + 4], cap: d[i + 5], join: d[i + 6], box: i + 33, shape: new Path2D() };
+      it.fill = d[i + 7] > 0 ? paint(d, i + 7) : null, it.stroke = it.width > 0 && d[i + 20] > 0 ? paint(d, i + 20) : null;
+      let n = d[i + 37];
+      for (i += 38; n > 0; n--) {
         const segments = d[i], closed = d[i + 1];
-        shape.moveTo(d[i + 2], d[i + 3]), i += 4;
-        for (let s = 0; s < segments; s++, i += 6) shape.bezierCurveTo(d[i], d[i + 1], d[i + 2], d[i + 3], d[i + 4], d[i + 5]);
-        if (closed) shape.closePath();
+        it.shape.moveTo(d[i + 2], d[i + 3]), i += 4;
+        for (let s = 0; s < segments; s++, i += 6) it.shape.bezierCurveTo(d[i], d[i + 1], d[i + 2], d[i + 3], d[i + 4], d[i + 5]);
+        if (closed) it.shape.closePath();
       }
-      if (fill) ctx.fillStyle = fill;
-      if (stroke) ctx.strokeStyle = stroke;
-      if (glow > 0.5 && strength > 0) {
-        ctx.filter = 'blur(' + glow / 2 * scale + 'px)', ctx.globalAlpha = Math.min(1, opacity * strength);
-        if (fill) ctx.fill(shape);
-        if (stroke) ctx.stroke(shape);
-        ctx.filter = 'none';
+      items.push(it);
+    }
+    const glows = makeGlows(items, d, scale, ox, oy, w, h);
+    for (const it of items) {
+      ctx.globalCompositeOperation = blends[it.blend];
+      pen(ctx, it);
+      if (it.glow > 0.5 && it.strength > 0) {
+        ctx.globalAlpha = Math.min(1, it.opacity * it.strength);
+        for (const part of ['fill', 'stroke']) {
+          if (!it[part]) continue;
+          const g = glows.get(it) && glows.get(it)[part];
+          if (g === null) continue;  // outside the picture
+          if (g) ctx.drawImage(g.sheet, g.x, g.y, g.w, g.h, g.left, g.top, g.w / g.k, g.h / g.k);
+          else ctx.filter = 'blur(' + it.glow / 2 * scale + 'px)', ctx[part](it.shape), ctx.filter = 'none';
+        }
       }
-      ctx.globalAlpha = Math.min(1, opacity);
-      if (fill) ctx.fill(shape);
-      if (stroke) ctx.stroke(shape);
+      ctx.globalAlpha = Math.min(1, it.opacity);
+      if (it.fill) ctx.fill(it.shape);
+      if (it.stroke) ctx.stroke(it.shape);
     }
     ctx.restore();
   }
@@ -96,6 +186,7 @@
     if (!e._pp_load(at)) return console.error('PulsePath: the scene could not be read');
     e._free(at);
     engine = e;
+    for (const c of scene.controls) if (c.midi) engine._pp_midi(...c.midi);  // where the knobs stood at export
     settings();
     window.pulsePathDraw = draw;  // lets a test step the picture
     if (location.hash !== '#still') requestAnimationFrame(run);

@@ -1,6 +1,7 @@
 #include "wallpaper.h"
 
 #include <cmath>
+#include <set>
 
 #include "nlohmann/json.hpp"
 
@@ -20,7 +21,7 @@ static std::string htmlText(const std::string& s) {
   return o;
 }
 
-std::map<std::string, std::string> wallpaperFiles(const Graph& g, const std::string& title, const std::string& engine) {
+std::map<std::string, std::string> wallpaperFiles(const Graph& g, const std::string& title, const std::string& engine, const MidiState& midi) {
   // Everything on the Properties panel becomes a setting of the wallpaper.
   json props, controls = json::array();
   int order = 0;
@@ -28,7 +29,14 @@ std::map<std::string, std::string> wallpaperFiles(const Graph& g, const std::str
   props["pp_fit"] = {{"order", order++}, {"text", "Size"}, {"type", "combo"}, {"value", "fill"},
                      {"options", json::array({{{"label", "Fill the screen"}, {"value", "fill"}}, {{"label", "Show all of it"}, {"value", "fit"}}})}};
   props["pp_reaction"] = {{"order", order++}, {"text", "Reaction to music (%)"}, {"type", "slider"}, {"min", 0}, {"max", 200}, {"fraction", false}, {"value", 100}};
-  for (auto& c : g.controls) {
+  std::vector<Control> shown = g.controls;
+  if (Node* o = g.output())  // everyone wants to match their desktop, so the background is always there
+    if (std::none_of(shown.begin(), shown.end(), [&](auto& c) { return c.node == o->id && c.pin == 1; })) {
+      Control c;
+      c.node = o->id, c.pin = 1, c.label = "Background";
+      shown.insert(shown.begin(), c);
+    }
+  for (auto& c : shown) {
     Node* n = g.find(c.node);
     if (!n || c.pin >= (int)n->in.size() || g.linkInto(c.node, c.pin)) continue;
     const Pin& p = n->pin(c.pin);
@@ -52,6 +60,22 @@ std::map<std::string, std::string> wallpaperFiles(const Graph& g, const std::str
     const std::string key = wallpaperKey(c);
     props[key] = q;
     controls.push_back({{"key", key}, {"node", c.node}, {"pin", c.pin}});
+  }
+  // A MIDI controller can't reach a wallpaper, so each knob, key or pad a node listens to
+  // becomes a setting that starts where it stands now.
+  std::set<std::string> known;
+  for (auto& n : g.nodes) {
+    const bool note = n->def->type == "midinote";
+    if ((!note && n->def->type != "midicc") || g.linkInto(n->id, 0) || g.linkInto(n->id, 1)) continue;
+    const int channel = std::clamp((int)std::lround(n->in[0].n) - 1, 0, 15), number = std::clamp((int)std::lround(n->in[1].n), 0, 127);
+    const std::string key = (note ? "note" : "cc") + std::to_string(channel) + "_" + std::to_string(number);
+    if (!known.insert(key).second) continue;
+    const float v = (note ? midi.note : midi.cc)[channel][number];
+    json q{{"order", order++}, {"text", n->name.empty() ? n->def->label + " " + std::to_string(number) : n->name}};
+    if (note) q["type"] = "bool", q["value"] = v > 0;
+    else q["type"] = "slider", q["min"] = 0, q["max"] = 1, q["value"] = std::round((double)v * 100) / 100, q["fraction"] = true, q["precision"] = 3, q["step"] = 0.01;
+    props[key] = q;
+    controls.push_back({{"key", key}, {"midi", {channel, number, note ? 1 : 0, v}}});
   }
   json project{{"contentrating", "Everyone"}, {"description", "Made with PulsePath"}, {"file", "index.html"},
                {"general", {{"properties", props}, {"supportsaudioprocessing", true}}},

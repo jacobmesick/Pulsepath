@@ -9,5 +9,5 @@ namespace pp {
 std::string wallpaperKey(const Control& c);
 
 // Every file but the preview picture, by name. `engine` is assets/wallpaper/engine.js.
-std::map<std::string, std::string> wallpaperFiles(const Graph& g, const std::string& title, const std::string& engine);
+std::map<std::string, std::string> wallpaperFiles(const Graph& g, const std::string& title, const std::string& engine, const MidiState& midi = {});
 }  // namespace pp
