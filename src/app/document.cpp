@@ -389,7 +389,7 @@ bool App::exportWallpaper(std::string folder) {
   // Only ever replace a wallpaper this program made.
   if (fs::exists(dir, e) && !fs::is_empty(dir, e) && !fs::exists(dir / "engine.js", e)) return say("A folder with that name is already there. Save the scene under another name first."), false;
   fs::create_directories(dir, e);
-  auto files = wallpaperFiles(graph, title, std::string((const char*)wallpaper_engine_js, wallpaper_engine_js_size), frame.midi);
+  auto files = wallpaperFiles(graph, title, std::string((const char*)wallpaper_engine_js, wallpaper_engine_js_size), frame.midi, analyzer.autoLevel ? analyzer.gain : 1);
   Renderer::View v;  // a square picture from the middle
   v.width = v.height = 512;
   const float k = 512 / std::max(1.f, std::min(graph.width, graph.height));

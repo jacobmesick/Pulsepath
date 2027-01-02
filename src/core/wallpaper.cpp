@@ -21,14 +21,14 @@ static std::string htmlText(const std::string& s) {
   return o;
 }
 
-std::map<std::string, std::string> wallpaperFiles(const Graph& g, const std::string& title, const std::string& engine, const MidiState& midi) {
+std::map<std::string, std::string> wallpaperFiles(const Graph& g, const std::string& title, const std::string& engine, const MidiState& midi, float reaction) {
   // Everything on the Properties panel becomes a setting of the wallpaper.
   json props, controls = json::array();
   int order = 0;
   props["schemecolor"] = {{"order", order++}, {"text", "ui_browse_properties_scheme_color"}, {"type", "color"}, {"value", colorText(g.background())}};
   props["pp_fit"] = {{"order", order++}, {"text", "Size"}, {"type", "combo"}, {"value", "fill"},
                      {"options", json::array({{{"label", "Fill the screen"}, {"value", "fill"}}, {{"label", "Show all of it"}, {"value", "fit"}}})}};
-  props["pp_reaction"] = {{"order", order++}, {"text", "Reaction to music (%)"}, {"type", "slider"}, {"min", 0}, {"max", 200}, {"fraction", false}, {"value", 100}};
+  props["pp_reaction"] = {{"order", order++}, {"text", "Reaction to music (%)"}, {"type", "slider"}, {"min", 0}, {"max", 400}, {"fraction", false}, {"value", (int)std::lround(std::clamp(reaction, 0.f, 4.f) * 100)}};
   std::vector<Control> shown = g.controls;
   if (Node* o = g.output())  // everyone wants to match their desktop, so the background is always there
     if (std::none_of(shown.begin(), shown.end(), [&](auto& c) { return c.node == o->id && c.pin == 1; })) {
