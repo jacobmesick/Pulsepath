@@ -122,11 +122,17 @@ struct Huffman {
   }
 };
 }  // namespace
-std::string inflate(const std::string& in, size_t most, bool header) {
+std::string inflate(const std::string& in, size_t most, bool header, size_t* used) {
   static const uint16_t base[] = {3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258}, extra[] = {0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0};
   static const uint16_t dist[] = {1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577}, distExtra[] = {0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13};
   std::string out;
   Bits b{in, header ? size_t(2) : size_t(0)};
+  struct Tell {
+    Bits& b;
+    size_t* to;
+    size_t check;
+    ~Tell() { if (to) *to = std::min(b.s.size(), b.at - b.have / 8 + check); }
+  } tell{b, used, header ? size_t(4) : size_t(0)};  // a checksum follows
   for (bool last = false; !last && !b.end;) {
     last = b.get(1);
     const int type = b.get(2);
@@ -182,14 +188,15 @@ std::string inflate(const std::string& in, size_t most, bool header) {
   }
   return out;
 }
-std::string unpackLzw(const std::string& in, size_t most, bool early) {
+std::string unpackLzw(const std::string& in, size_t most, bool early, size_t* used) {
   std::string out;
   std::vector<std::pair<size_t, int>> table;  // where each string is in the output, and how long
   uint32_t hold = 0;
   int have = 0, bits = 9, before = -1;
   size_t beforeAt = 0;
   int beforeLen = 0;
-  for (size_t i = 0; i < in.size() || have >= bits;) {
+  size_t i = 0;
+  while (i < in.size() || have >= bits) {
     while (have < bits && i < in.size()) hold = hold << 8 | (unsigned char)in[i++], have += 8;
     if (have < bits) break;
     const int code = hold >> (have - bits) & ((1 << bits) - 1);
@@ -212,6 +219,7 @@ std::string unpackLzw(const std::string& in, size_t most, bool early) {
     const int next = (int)table.size() + 258 + (early ? 1 : 0) + (before >= 0 ? 1 : 0) - 1;
     bits = next + 1 > 2048 ? 12 : next + 1 > 1024 ? 11 : next + 1 > 512 ? 10 : 9;
   }
+  if (used) *used = i;
   return out;
 }
 std::string unpackAscii85(const std::string& in) {

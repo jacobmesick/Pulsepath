@@ -1,4 +1,7 @@
 #include <algorithm>
+#include <utility>
+#include <set>
+#include <array>
 
 #include "core/skia_path.h"
 #include "import.h"
@@ -41,8 +44,23 @@ bool ArtBuilder::affordable(const Path& a, const Path& b) {
   work_ -= n + 20;
   return true;
 }
+// The curved maths compares every point with every other, and gets lost where many lines are on top of each
+// other. Curves as short lines do fine there.
+static bool stacked(const Path& a, const Path& b = {}) {
+  int again = 0;
+  std::set<std::array<float, 4>> seen;
+  for (auto* p : {&a, &b})
+    for (auto& c : *p)
+      for (size_t i = 0; i < c.pts.size(); i++) {
+        const Anchor &k = c.pts[i], &n = c.pts[(i + 1) % c.pts.size()];
+        std::array<float, 4> e{k.p.x, k.p.y, n.p.x, n.p.y};
+        if (std::pair(e[0], e[1]) > std::pair(e[2], e[3])) std::swap(e[0], e[2]), std::swap(e[1], e[3]);
+        again += !seen.insert(e).second;
+      }
+  return again > 12;
+}
 // The quick maths works to a thousandth and up to a million, so drawings are resized for it.
-static Path straight(const Path& a, const Path& b, BoolOp op) {
+static Path straight(const Path& a, const Path& b, BoolOp op, bool evenOdd = false) {
   Rect r = outlineBox(a);
   for (Vec2 v : {outlineBox(b).min, outlineBox(b).max})
     if (!b.empty()) r.add(v);
@@ -50,18 +68,20 @@ static Path straight(const Path& a, const Path& b, BoolOp op) {
   const Mat to = Mat::scaling(s, s) * Mat::translate(-r.center().x, -r.center().y);
   Path x = a, y = b;
   transform(x, to), transform(y, to);
-  x = straightBoolean(x, y, op);
+  x = straightBoolean(x, y, op, evenOdd);
   transform(x, to.inverse());
   return x;
 }
 Path ArtBuilder::combine(const Path& a, const Path& b, BoolOp op) {
   if (!affordable(a, b)) return a;
   const float n = (float)(countPoints(a) + countPoints(b));
-  return n < 6000 ? booleanOp(a, b, op) : straight(a, b, op);  // the curved maths compares every point with every other
+  return n < 6000 && !stacked(a, b) ? booleanOp(a, b, op) : straight(a, b, op);
 }
 Path ArtBuilder::evenOdd(const Path& p) {
   if (p.size() == 1 && p[0].pts.size() < 4) return p;
-  if (countPoints(p) < 12000 && affordable(p, p))
+  if (!affordable(p, p)) return p;
+  if (stacked(p)) return straight(p, {}, BoolOp::Union, true);
+  if (countPoints(p) < 12000)
     if (auto w = evenOddToWinding(p)) return *w;
   return p;
 }

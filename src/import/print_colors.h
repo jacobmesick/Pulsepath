@@ -14,8 +14,8 @@ std::shared_ptr<const Stops> sampleStops(const std::function<Color(float)>& colo
 Paint roundGradient(const Mat& m, Vec2 c0, float r0, Vec2 c1, float r1, const std::function<Color(float)>& color, std::vector<float> edges, bool before, bool after, ArtBuilder& b);
 Paint straightGradient(const Mat& m, Vec2 p0, Vec2 p1, const std::function<Color(float)>& color, const std::vector<float>& edges, bool before, bool after);
 // Unpack data, keeping what came out before any damage. Never more than `most` bytes.
-std::string inflate(const std::string& in, size_t most, bool header = true);
-std::string unpackLzw(const std::string& in, size_t most, bool early = true);
+std::string inflate(const std::string& in, size_t most, bool header = true, size_t* used = nullptr);  // `used`: how much of `in` it took
+std::string unpackLzw(const std::string& in, size_t most, bool early = true, size_t* used = nullptr);
 std::string unpackAscii85(const std::string& in);
 std::string unpackHex(const std::string& in);
 std::string unpackRuns(const std::string& in, size_t most);

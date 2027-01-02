@@ -681,6 +681,36 @@ static void importingPdf() {
   // Combining survives numbers far off the canvas.
   straightBoolean(makeRect({0, 0}, 1e20f, 5, 0), makeRect({3, 3}, 1e7f, 1e30f, 0), BoolOp::Union);
 }
+static ImportResult readPs(const std::string& program) { return importFile("a.eps", "%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 200 100\n" + program); }
+static void importingPs() {
+  auto near = [](Color c, float r, float g, float b) { return std::fabs(c.r - r) < 0.02f && std::fabs(c.g - g) < 0.02f && std::fabs(c.b - b) < 0.02f; };
+  // A fill and a line around it stay one shape, and words made by the file itself work.
+  auto r = readPs("/box { 4 2 roll moveto 1 index 0 rlineto 0 exch rlineto neg 0 rlineto closepath } bind def 1 0 0 setrgbcolor 10 10 100 50 box gsave fill grestore 0 setgray 4 setlinewidth stroke showpage 0 0 9 9 rectfill");
+  CHECK(r.error.empty() && r.art.items.size() == 1 && r.art.left.empty());
+  CHECK(near(r.art.items.at(0).item.fill.a, 1, 0, 0) && near(r.art.items.at(0).item.stroke.a, 0, 0, 0));
+  NEAR(r.art.items.at(0).item.strokeWidth * r.toPage.scale(), 4, 0.01);
+  NEAR(bounds(r.art.items.at(0).item.path).size().x * r.toPage.scale(), 100, 0.01);
+
+  // Loops, clips, packed data and gradients. Pictures and text are named.
+  r = readPs("0 1 3 { 30 mul 0 20 20 rectfill } for gsave 0 50 50 50 rectclip << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 50 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >> shfill grestore\n"
+    "/Helvetica findfont 12 scalefont setfont 10 10 moveto (hi) show\n2 2 8 [2 0 0 2 0 0] currentfile /ASCIIHexDecode filter image\n00ff00ff>\n0 1 0 setrgbcolor 150 50 20 20 rectfill");
+  CHECK(r.error.empty() && r.art.items.size() == 6 && r.art.left.find("text") != r.art.left.npos && r.art.left.find("picture") != r.art.left.npos);
+  CHECK(r.art.items.at(4).item.fill.kind == Paint::Linear && near(r.art.items.at(5).item.fill.a, 0, 1, 0));
+
+  // Illustrator before version 9 leaves its own words unexplained.
+  r = importFile("old.ai", "%!PS-Adobe-3.0\n%%Creator: Adobe Illustrator(R) 8.0\n%%BoundingBox: 0 0 200 100\n%AI5_FileFormat 4.0\n%%EndProlog\nAdobe_Illustrator_AI5 /initialize get exec\n0 1 1 0 k\n10 10 m\n60 10 L\n60 60 L\nf\n"
+    "*u\n0 0 1 0 (Spot) 0.5 x\n100 10 m\n150 10 L\n150 60 L\n100 60 L\nf\n110 20 m\n110 50 L\n140 50 L\n140 20 L\nf\n*U\n0 To\n(x y) Tx\nTO\n%%Trailer");
+  CHECK(r.error.empty() && r.art.items.size() == 2 && r.art.items.at(1).item.path.get().size() == 2 && r.art.left.find("text") != r.art.left.npos);
+
+  // A file that goes wrong or never ends gives what it drew, and one cut off anywhere never breaks.
+  r = readPs("0 0 10 10 rectfill nonsense 20 20 10 10 rectfill");
+  CHECK(r.error.empty() && r.art.items.size() == 1 && r.art.left.find("error") != r.art.left.npos);
+  CHECK(readPs("/a { a a } def 0 0 10 10 rectfill a").art.items.size() == 1);
+  CHECK(readPs("0 0 10 10 rectfill { 100000 string pop } loop").art.items.size() == 1);
+  const std::string whole = "%!PS\n/f { dup mul } def [1 2 (a\\051) <ff> << /a 1 >>] pop 3 f 0 0 9 9 rectfill currentfile eexec d9d66f633b846a98";
+  CHECK(importFile("a.ps", whole).art.items.size() == 1);
+  for (size_t i = 5; i < whole.size(); i++) importFile("a.ps", whole.substr(0, i));
+}
 
 static void copyAndCombine() {
   Graph g;
@@ -834,7 +864,7 @@ static void pointNodes() {
 }
 
 int main() {
-  geometry(), direction(), trimming(), warping(), booleans(), audio(), beatDetection(), graphRules(), everyNodeSurvives(), openingScene(), saveAndLoad(), midiLearn(), decimals(), replay(), grouping(), arranging(), bigScenes(), wallpaper(), palettes(), triggers(), svg(), pathData(), importing(), importingPdf(), copyAndCombine(), pointNodes();
+  geometry(), direction(), trimming(), warping(), booleans(), audio(), beatDetection(), graphRules(), everyNodeSurvives(), openingScene(), saveAndLoad(), midiLearn(), decimals(), replay(), grouping(), arranging(), bigScenes(), wallpaper(), palettes(), triggers(), svg(), pathData(), importing(), importingPdf(), importingPs(), copyAndCombine(), pointNodes();
   printf("%d node types. %d checks, %d failed\n", (int)nodeLibrary().size(), checks, failures);
   return failures != 0;
 }

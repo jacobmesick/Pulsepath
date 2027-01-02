@@ -453,12 +453,12 @@ Path booleanOp(const Path& a, const Path& b, BoolOp op) {
 #endif
   return straightBoolean(a, b, op);
 }
-Path straightBoolean(const Path& a, const Path& b, BoolOp op) {
+Path straightBoolean(const Path& a, const Path& b, BoolOp op, bool evenOdd) {
   c2::ClipType t = op == BoolOp::Union       ? c2::ClipType::Union
                    : op == BoolOp::Subtract  ? c2::ClipType::Difference
                    : op == BoolOp::Intersect ? c2::ClipType::Intersection
                                              : c2::ClipType::Xor;
-  return fromClipper(c2::BooleanOp(t, c2::FillRule::NonZero, toClipper(a), toClipper(b), 3));
+  return fromClipper(c2::BooleanOp(t, evenOdd ? c2::FillRule::EvenOdd : c2::FillRule::NonZero, toClipper(a), toClipper(b), 3));
 }
 Path offsetPath(const Path& p, float amount, bool round) {
   if (std::fabs(amount) < 0.01f) return p;

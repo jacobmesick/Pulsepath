@@ -21,6 +21,7 @@ struct ImportResult {
 ImportResult importFile(const std::string& fileName, const std::string& bytes);  // picks the reader by what is inside
 ImportResult importSvg(const std::string& bytes);
 ImportResult importPdf(const std::string& bytes);  // and .ai, which holds one
+ImportResult importPs(const std::string& bytes);   // .eps, and .ai from before version 9
 extern const char* const kImportExtensions[];  // ends with null
 
 // Collects what a reader finds, applies clipping and dashes, and says what was left out.

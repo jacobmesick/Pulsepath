@@ -9,6 +9,7 @@
 #include <unordered_set>
 
 #include "import.h"
+#include "print_colors.h"
 
 namespace pp {
 namespace {
@@ -914,14 +915,24 @@ ImportResult importSvg(const string& bytes) {
   return Reader(x).run();
 }
 
-const char* const kImportExtensions[] = {"svg", "ai", "pdf", nullptr};
+const char* const kImportExtensions[] = {"svg", "ai", "eps", "pdf", "ps", nullptr};
 ImportResult importFile(const string& name, const string& bytes) {
   ImportResult r;
   if (bytes.empty()) return r.error = "That file is empty or can't be read.", r;
   if (bytes.size() > ImportLimits::kBytes) return r.error = "That file is too large to import (over 50 MB).", r;
-  if ((unsigned char)bytes[0] == 0x1f && (unsigned char)bytes[1] == 0x8b) return r.error = "This is a compressed SVG (.svgz). Save it as a plain .svg first.", r;
-  const size_t pdf = bytes.substr(0, 1024).find("%PDF-");
-  r = pdf != string::npos ? importPdf(bytes) : importSvg(bytes);
+  if (bytes.size() > 18 && (unsigned char)bytes[0] == 0x1f && (unsigned char)bytes[1] == 0x8b) {  // packed, as in .svgz
+    size_t at = 10;
+    if (bytes[3] & 4) at += 2 + (unsigned char)bytes[10] + 256 * (unsigned char)bytes[11];
+    for (int bit : {8, 16})
+      if (bytes[3] & bit) at = std::min(bytes.size(), bytes.find('\0', std::min(at, bytes.size()))) + 1;
+    if (bytes[3] & 2) at += 2;
+    const string plain = at < bytes.size() ? inflate(bytes.substr(at), ImportLimits::kBytes, false) : "";
+    if (plain.empty() || (unsigned char)plain[0] == 0x1f) return r.error = "That file is damaged and can't be unpacked.", r;
+    return importFile(name, plain);
+  }
+  const string head = bytes.substr(0, 2000);
+  const size_t pdf = head.find("%PDF-"), ps = head.find("%!");
+  r = pdf < 1024 ? importPdf(bytes) : head.compare(0, 4, "\xC5\xD0\xD3\xC6") == 0 || ps < (head.find('<') == string::npos ? 2000 : 30) ? importPs(bytes) : importSvg(bytes);
   r.art.name = name;
   return r;
 }
