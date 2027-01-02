@@ -49,7 +49,20 @@ Color lerp(Color a, Color b, float t) {
   return {lerp(a.r, b.r, t), lerp(a.g, b.g, t), lerp(a.b, b.b, t), lerp(a.a, b.a, t)};
 }
 
+bool Paint::stretched() const {
+  Vec2 u{place.a, place.b}, v{place.c, place.d};
+  const float n = std::max(dot(u, u), dot(v, v));
+  return stops && kind == Radial && (std::fabs(dot(u, v)) > n * 0.01f || std::fabs(dot(u, u) - dot(v, v)) > n * 0.01f);
+}
 GradientLine gradientLine(const Paint& p, const Rect& r) {
+  if (p.stops) {
+    const Vec2 from{p.place.e, p.place.f}, u{p.place.a, p.place.b}, v{p.place.c, p.place.d};
+    if (p.kind == Paint::Radial) return {from, from + Vec2{std::max(0.01f, p.place.scale()), 0}};
+    // The colors run along `u` but their bands lie along `v`, which a stretch may have tilted.
+    const Vec2 n{v.y, -v.x};
+    const float nn = dot(n, n);
+    return {from, from + (nn > 1e-12f ? n * (dot(u, n) / nn) : u)};
+  }
   Vec2 c = r.center(), h = r.size() * 0.5f;
   if (p.kind == Paint::Radial) return {c, c + Vec2{std::max(1.f, std::max(h.x, h.y)), 0}};
   float a = p.angle * kPi / 180;
@@ -121,6 +134,8 @@ void transform(Item& it, const Mat& m) {
   it.toCanvas = m * it.toCanvas;
   it.strokeWidth *= m.scale();
   it.glow *= m.scale();
+  for (Paint* p : {&it.fill, &it.stroke})
+    if (p->stops) p->place = m * p->place;
 }
 
 // --- measuring --------------------------------------------------------------
@@ -180,7 +195,8 @@ int insertAnchor(Contour& c, int seg, float t) {
 static int stepsFor(const Vec2 q[4], float tol) {
   Vec2 d1 = q[0] - q[1] * 2 + q[2], d2 = q[1] - q[2] * 2 + q[3];
   float m = std::max(length(d1), length(d2));
-  return std::clamp((int)std::ceil(std::sqrt(0.75f * m / tol)), 1, 64);  // Wang's formula
+  const float n = std::ceil(std::sqrt(0.75f * m / tol));
+  return n < 64 ? std::max((int)n, 1) : 64;  // Wang's formula
 }
 std::vector<Vec2> flatten(const Contour& c, float tol) {
   std::vector<Vec2> out;
@@ -411,11 +427,12 @@ Path trim(const Path& p, float start, float end, float offset) {
 // Skia keeps true curves but gives up on some tangled input. Clipper2 never does,
 // at the price of turning curves into fine straight pieces, so it is the backup.
 namespace c2 = Clipper2Lib;
+static double fits(float v) { return std::isnan(v) ? 0 : std::clamp(v, -1.5e6f, 1.5e6f); }  // it fails on larger ones
 static c2::PathsD toClipper(const Path& p) {
   c2::PathsD out;
   for (auto& c : p) {
     c2::PathD k;
-    for (Vec2 v : flatten(c, 0.05f)) k.push_back({v.x, v.y});
+    for (Vec2 v : flatten(c, 0.05f)) k.push_back({fits(v.x), fits(v.y)});
     if (k.size() > 2) out.push_back(std::move(k));
   }
   return out;
@@ -434,11 +451,14 @@ Path booleanOp(const Path& a, const Path& b, BoolOp op) {
 #ifndef PULSEPATH_NO_SKIA  // the wallpaper player leaves Skia out to stay small
   if (auto p = skiaBoolean(a, b, op)) return *p;
 #endif
+  return straightBoolean(a, b, op);
+}
+Path straightBoolean(const Path& a, const Path& b, BoolOp op, bool evenOdd) {
   c2::ClipType t = op == BoolOp::Union       ? c2::ClipType::Union
                    : op == BoolOp::Subtract  ? c2::ClipType::Difference
                    : op == BoolOp::Intersect ? c2::ClipType::Intersection
                                              : c2::ClipType::Xor;
-  return fromClipper(c2::BooleanOp(t, c2::FillRule::NonZero, toClipper(a), toClipper(b), 3));
+  return fromClipper(c2::BooleanOp(t, evenOdd ? c2::FillRule::EvenOdd : c2::FillRule::NonZero, toClipper(a), toClipper(b), 3));
 }
 Path offsetPath(const Path& p, float amount, bool round) {
   if (std::fabs(amount) < 0.01f) return p;

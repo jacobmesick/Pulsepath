@@ -80,7 +80,7 @@ void applyTheme(float scale) {
 
 ImU32 typeColor(Type t, float a) {
   int al = (int)(a * 255);
-  return t == Type::Shape ? IM_COL32(64, 196, 184, al) : t == Type::Color ? IM_COL32(222, 116, 156, al) : IM_COL32(206, 203, 194, al);
+  return t == Type::Point ? IM_COL32(232, 176, 120, al) : t == Type::Shape ? IM_COL32(64, 196, 184, al) : t == Type::Color ? IM_COL32(222, 116, 156, al) : IM_COL32(206, 203, 194, al);
 }
 ImU32 color(Color c) { return ImGui::ColorConvertFloat4ToU32({c.r, c.g, c.b, c.a}); }
 

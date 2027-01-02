@@ -139,7 +139,7 @@ static void inspector(App& a) {
   float full = ImGui::GetContentRegionAvail().x, h = ImGui::GetFrameHeight(), labelW = std::min(px(110), full * 0.38f);
   for (int i = 0; i < (int)n->in.size(); i++) {
     const Pin& p = n->pin(i);
-    if (p.type == Type::Shape) continue;
+    if (wireOnly(p.type)) continue;
     ImGui::PushID(i);
     bool wired = g.linkInto(n->id, i), on = g.controlFor(n->id, i);
     ImVec2 at = ImGui::GetCursorScreenPos();
@@ -160,7 +160,25 @@ static void inspector(App& a) {
     if (wired) ui::tooltip("Driven by a wire");
     ImGui::PopID();
   }
-  if (n->def->category == "Objects" && n->def->type != "path") {
+  if (n->def->type == "import") {
+    ImGui::Dummy({0, px(4)});
+    if (ImGui::Button(a.reading ? "Reading..." : n->art ? "Choose another file..." : "Choose file...", {-1, 0}) && !a.reading) a.chooseArt({n->id, {}, {}});
+    ui::tooltip("Or drag a file onto the node");
+    if (n->art) {
+      if (!n->art->parts.empty()) {
+        if (ImGui::Button("Split into parts", {-1, 0})) return a.splitImport();
+        ui::tooltip("One node for each part, so that each can move by itself");
+      }
+      if (ImGui::Button("Convert to paths", {-1, 0})) return a.convertToPath();
+      ui::tooltip("Turns the shapes into points you can edit, with colors you can wire");
+      ImGui::PushStyleColor(ImGuiCol_Text, ui::kDim);
+      const int part = (int)std::lround(n->live[4].n), parts = (int)n->art->parts.size();
+      ImGui::TextWrapped("%s: %d shape%s%s", n->art->name.c_str(), (int)n->art->items.size(), n->art->items.size() == 1 ? "" : "s", parts ? (", " + std::to_string(parts) + " parts").c_str() : "");
+      if (part > 0 && parts) ImGui::TextWrapped("Showing part %d: %s", std::min(part, parts), n->art->part(std::min(part, parts)).name.c_str());
+      if (!n->art->left.empty()) ImGui::TextWrapped("%s", n->art->left.c_str());
+      ImGui::PopStyleColor();
+    }
+  } else if (n->def->category == "Objects" && n->def->type != "path") {
     ImGui::Dummy({0, px(4)});
     if (ImGui::Button("Convert to path", {-1, 0})) a.convertToPath();
     ui::tooltip("Turns this live shape into points you can edit");
@@ -169,15 +187,14 @@ static void inspector(App& a) {
 
 void drawProperties(App& a) {
   ImGui::Begin("Properties");
-  ImGui::SeparatorText("Live controls");
   if (a.graph.controls.empty()) {
     ImGui::PushStyleColor(ImGuiCol_Text, ui::kDim);
     ImGui::TextWrapped("Nothing here yet. Select a node and click the circle beside any setting to put it on this panel.");
     ImGui::PopStyleColor();
   }
   for (int i = 0; i < (int)a.graph.controls.size(); i++) controlRow(a, i);
-  ImGui::Dummy({0, px(6)});
-  ImGui::SeparatorText("Selected node");
+  ImGui::End();
+  ImGui::Begin("Selected node");
   inspector(a);
   ImGui::End();
 }
@@ -254,6 +271,9 @@ void drawMenuBar(App& a) {
     if (ImGui::MenuItem("Save", "Ctrl+S")) saveNow(a);
     if (ImGui::MenuItem("Save as...", "Ctrl+Shift+S")) saveAs(a);
     ImGui::Separator();
+    if (ImGui::MenuItem("Import drawing...", "Ctrl+I")) a.chooseArt();
+    ui::tooltip("Or drag the file onto the canvas or the nodes");
+    ImGui::Separator();
     if (ImGui::MenuItem("Export SVG...", "Ctrl+E"))
       if (auto f = askSaveFile("SVG drawing", "svg"); !f.empty()) a.exportSvgFile(f);
     if (ImGui::MenuItem("Export PNG..."))
@@ -272,12 +292,17 @@ void drawMenuBar(App& a) {
     if (ImGui::MenuItem("Undo", "Ctrl+Z", false, !a.undo.empty())) a.doUndo();
     if (ImGui::MenuItem("Redo", "Ctrl+Y", false, !a.redo.empty())) a.doRedo();
     ImGui::Separator();
+    if (ImGui::MenuItem("Cut", "Ctrl+X", false, !a.selection.empty())) a.cutSelection();
+    if (ImGui::MenuItem("Copy", "Ctrl+C", false, !a.selection.empty())) a.copySelection();
+    if (ImGui::MenuItem("Paste", "Ctrl+V")) a.paste();
+    if (ImGui::MenuItem("Paste in place", "Ctrl+Shift+V")) a.paste(App::PasteAs::InPlace);
     if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, !a.selection.empty())) a.duplicateSelection();
     if (ImGui::MenuItem("Delete", "Del", false, !a.selection.empty())) a.deleteSelection();
     ImGui::Separator();
     if (ImGui::MenuItem("Select all", "Ctrl+A")) a.selectAll();
     if (ImGui::MenuItem("Deselect all", "Ctrl+Shift+A", false, !a.selection.empty())) a.deselectAll();
     ImGui::Separator();
+    if (ImGui::BeginMenu("Combine shapes", !combinable(a.graph, a.selection).empty())) combineMenu(a), ImGui::EndMenu();
     arrangeMenu(a);
     if (ImGui::MenuItem("Group", "Ctrl+G", false, !a.selection.empty())) a.groupSelection();
     if (ImGui::MenuItem("Ungroup", "Ctrl+Shift+G", false, a.graph.groupOf(a.selection) != 0)) a.ungroupSelection();
@@ -394,10 +419,13 @@ void handleShortcuts(App& a) {
     if (key(ImGuiKey_N)) request(a, Pending::New);
     if (key(ImGuiKey_O)) request(a, Pending::Open);
     if (key(ImGuiKey_S)) shift ? saveAs(a) : saveNow(a);
-    if (key(ImGuiKey_C) && shift) a.convertToPath();
+    if (key(ImGuiKey_C)) shift ? a.convertToPath() : (void)a.copySelection();
+    if (key(ImGuiKey_X)) a.cutSelection();
+    if (key(ImGuiKey_V)) a.paste(shift ? App::PasteAs::InPlace : App::PasteAs::Beside);
     if (key(ImGuiKey_0)) a.fitCanvas = true;
     for (int i = 0; i < (int)Layout::Count; i++)
       if (key((ImGuiKey)(ImGuiKey_1 + i))) a.wantLayout = (Layout)i;
+    if (key(ImGuiKey_I)) a.chooseArt();
     if (key(ImGuiKey_E))
       if (auto f = askSaveFile("SVG drawing", "svg"); !f.empty()) a.exportSvgFile(f);
     return;

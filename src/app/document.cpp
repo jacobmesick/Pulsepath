@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <random>
 #include <sstream>
 
 #include "app.h"
@@ -82,13 +83,75 @@ void App::deleteSelection() {
   anchors.clear();
   touch();
 }
+Node* App::editedPath() const {
+  Node* n = graph.find(primary());
+  if (n && !n->points.empty()) n = graph.pathOf(*n);  // a point's node was picked
+  return n && n->def->type == "path" ? n : nullptr;
+}
+void App::pointsToNodes(bool together) {
+  Node* n = editedPath();
+  if (!n || anchors.empty()) return;
+  if (!together && anchors.size() > 60) return say("That would make " + std::to_string(anchors.size()) + " nodes. Pick up to 60 points, or add them as one node.");
+  const int path = n->id, was = (int)graph.pointNodes(path).size();
+  auto made = graph.addPointNodes(path, anchors, together);
+  if (made.empty()) return say(anchors.size() == 1 ? "This point has a node already" : "These points have nodes already");
+  if (made.size() > 4) {  // keeps a long column tidy
+    if (Group* g = graph.groupNodes({made.begin(), made.end()})) g->name = "Points of " + graph.find(path)->title(), g->open = true;
+  }
+  select(made.size() == 1 ? made[0] : path);  // either way the points stay in view and selected
+  reveal = made[0];
+  touch();
+  const int added = (int)graph.pointNodes(path).size() - was;
+  say(together ? "Added one node that moves " + std::to_string(anchors.size()) + " points together" : added == 1 ? "Added a node for this point" : "Added " + std::to_string(added) + " nodes, one for each point");
+}
+void App::deletePoints() {
+  Node* n = editedPath();
+  if (!n || anchors.empty()) return;
+  Path& p = n->path;
+  for (auto it = anchors.rbegin(); it != anchors.rend(); ++it)
+    if (it->first < (int)p.size() && it->second < (int)p[it->first].pts.size()) p[it->first].pts.erase(p[it->first].pts.begin() + it->second);
+  std::erase_if(p, [](auto& c) { return c.pts.size() < 2; });
+  anchors.clear();
+  if (p.empty()) {
+    select(n->id);
+    return deleteSelection();
+  }
+  const int id = n->id, controls = (int)graph.controls.size(), gone = graph.forgetLostPoints();
+  if (gone) {
+    if (!graph.find(primary())) select(id);
+    const int knobs = controls - (int)graph.controls.size();
+    say("Deleted " + std::string(gone == 1 ? "the point's node" : std::to_string(gone) + " point nodes") + (knobs ? " and " + std::to_string(knobs) + (knobs == 1 ? " control" : " controls") : "") + " too. Ctrl+Z brings everything back.");
+  }
+  touch();
+}
+void App::smoothPoints(bool smooth) {
+  Node* n = editedPath();
+  if (!n) return;
+  for (auto [c, i] : anchors) {
+    if (c >= (int)n->path.size() || i >= (int)n->path[c].pts.size()) continue;
+    auto& k = n->path[c].pts;
+    Anchor& q = k[i];
+    if (!smooth) {
+      q.in = q.out = {};
+      continue;
+    }
+    const int count = (int)k.size();
+    Vec2 prev = k[(i + count - 1) % count].p, next = k[(i + 1) % count].p, d = normalize(next - prev);
+    q.in = d * (-length(prev - q.p) / 3), q.out = d * (length(next - q.p) / 3);
+  }
+  touch();
+}
 void App::duplicateSelection() {
   std::map<int, int> copy;
+  const std::set<int> chosen = selection;
+  for (int id : chosen)
+    if (Node* n = graph.find(id); n && n->def->type == "path")
+      for (Node* p : graph.pointNodes(id)) selection.insert(p->id);  // the copy gets its own
   for (int id : selection) {
     Node* n = graph.find(id);
     if (!n || n->def->type == "output") continue;
     Node* c = graph.add(n->def->type, n->pos + Vec2{40, 40});
-    c->in = n->in, c->path = n->path, c->name = n->name, c->collapsed = n->collapsed;
+    c->in = n->in, c->path = n->path, c->points = n->points, c->seen = n->seen, c->art = n->art, c->name = n->name, c->collapsed = n->collapsed;
     if (n->def->in.size() && n->def->in.back().repeats) c->in.resize(n->def->in.size());
     c->live = c->in;
     copy[id] = c->id;
@@ -105,25 +168,66 @@ void App::duplicateSelection() {
     if (copy.count(l.from) && !copy.count(l.to))
       if (Node* t = graph.find(l.to); t->def->type == "layers") graph.connect(copy[l.from], l.fromPin, t->id, (int)t->in.size() - 1);
   selection.clear();
-  for (auto& [a, b] : copy) selection.insert(b);
+  for (auto& [a, b] : copy)
+    if (chosen.count(a)) selection.insert(b);
   touch();
+}
+std::string App::newSceneId() {
+  std::random_device r;
+  return std::to_string(r()) + "-" + std::to_string(r());
+}
+bool App::copySelection() {
+  if (selection.empty()) return say(graphFocused ? "Select the nodes to copy first" : "Select the shapes to copy first"), false;
+  const std::string text = copyNodes(graph, selection, !graphFocused, sceneId);
+  if (text.empty()) return say("There is nothing here to copy"), false;
+  ImGui::SetClipboardText(text.c_str());
+  lastCopy = text, pastes = 1;
+  say(selection.size() == 1 ? "Copied " + graph.find(*selection.begin())->title() : "Copied " + std::to_string(selection.size()) + (graphFocused ? " nodes" : " shapes"));
+  return true;
+}
+void App::cutSelection() {
+  if (!copySelection()) return;
+  pastes = 0;  // the first one goes back to where it was
+  status.replace(0, 6, "Cut");  // not "Copied"
+  if (!graphFocused) selection = withHelpers(graph, selection);
+  deleteSelection();
+}
+void App::paste(PasteAs how, std::optional<Vec2> canvas, std::optional<Vec2> nodes) {
+  const char* held = ImGui::GetClipboardText();
+  const std::string text = held ? held : "";
+  if (const size_t at = text.find_first_not_of(" \t\r\n\xEF\xBB\xBF"); at != text.npos && text[at] == '<' && text.find("<svg") != text.npos)
+    return importText("Pasted drawing.svg", text, {0, canvas, nodes});  // copied in Illustrator, Inkscape or a browser
+  if (!isCopy(text)) return say("There is nothing from PulsePath to paste. Copy shapes, nodes or an SVG drawing first.");
+  if (text != lastCopy) lastCopy = text, pastes = 0;
+  const int step = how == PasteAs::Beside ? pastes++ : 0;
+  Pasted made = pasteNodes(graph, text, sceneId, nodes, 40.f * (float)step);
+  if (made.nodes.empty()) return say("That could not be pasted");
+  selection = made.picked.empty() ? made.nodes : made.picked;
+  anchors.clear(), insideGroup = 0;
+  if (made.whole) {
+    if (how == PasteAs::At && canvas) moveShapes(graph, selection, canvas);
+    else if (step) moveShapes(graph, selection, {}, Vec2{20.f, 20.f} * (float)step);
+  }
+  reveal = *selection.begin();
+  touch();
+  say("Pasted " + (selection.size() == 1 ? graph.find(*selection.begin())->title() : std::to_string(selection.size()) + (made.whole ? " shapes" : " nodes")));
+}
+void App::combineSelection(Combine how) {
+  auto top = combinable(graph, selection);
+  if (top.empty()) return say("Select two or more shapes to combine");
+  const bool again = top.size() == 1;
+  if (top.size() > 64) return say("That is more than 64 shapes. Combine some of them first.");
+  const int id = combineShapes(graph, selection, how);
+  if (!id) return;
+  if (graphFocused) select(id);
+  reveal = id, insideGroup = 0;
+  touch();
+  static const char* did[] = {"Joined", "Subtracted", "Subtracted", "Kept what overlaps", "Kept what does not overlap"};
+  say(std::string(again ? "Changed the combination." : did[(int)how] + std::string(".")) + " The shapes stay editable: double-click one to reach it.");
 }
 void App::groupSelection() {
   std::set<int> ids = selection;
-  if (!graphFocused) {  // shapes picked on the canvas bring along the nodes that serve only them
-    for (bool grew = true; grew;) {
-      grew = false;
-      for (auto& n : graph.nodes) {
-        if (ids.count(n->id) || n->def->type == "layers" || n->def->type == "output") continue;
-        int uses = 0, mine = 0, fed = 0;
-        for (auto& l : graph.links) {
-          if (l.from == n->id) uses++, mine += ids.count(l.to) > 0;
-          if (l.to == n->id && n->pin(l.toPin).type == Type::Shape) fed += ids.count(l.from) ? 1 : 1000;
-        }
-        if ((uses && uses == mine) || (fed > 0 && fed < 1000)) ids.insert(n->id), grew = true;
-      }
-    }
-  }
+  if (!graphFocused) ids = withHelpers(graph, ids);  // shapes picked on the canvas bring along the nodes that serve only them
   Group* g = graph.groupNodes(ids);
   if (!g) return say("Select the nodes or shapes to group first");
   g->name = "Group " + std::to_string(graph.groups.size());
@@ -141,6 +245,7 @@ void App::ungroupSelection() {
 }
 void App::convertToPath() {
   Node* n = graph.find(primary());
+  if (n && importToPaths(n->id)) return;
   if (!n || n->def->category != "Objects" || n->def->type == "path" || n->out[0].s == nullptr || n->out[0].s->items.empty()) return;
   Path p = n->out[0].s->items[0].path;
   Node* q = graph.add("path", n->pos);
@@ -183,7 +288,7 @@ std::string readFile(const std::string& path) {
 void App::newScene(bool starter) {
   graph = starter ? starterScene() : Graph();
   if (!starter) graph.add("output", {520, 120});
-  file.clear();
+  file.clear(), sceneId = newSceneId();
   selection.clear(), anchors.clear(), cancelPen();
   fitCanvas = fitGraph = true;
   resetHistory();
@@ -197,14 +302,14 @@ bool App::open(const std::string& path) {
     say("Could not open that file. " + err);
     return false;
   }
-  file = path;
+  file = path, sceneId = newSceneId();
   selection.clear(), anchors.clear(), cancelPen();
   fitCanvas = fitGraph = true;
   resetHistory();
   return true;
 }
 bool App::save(const std::string& path) {
-  if (!writeFile(path, graph.toJson())) return say("Could not save to that location"), false;
+  if (!writeFile(path, graph.toJson(true))) return say("Could not save to that location"), false;
   file = path;
   unsaved = false;
   say("Saved");

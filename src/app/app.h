@@ -1,10 +1,13 @@
 #pragma once
 #include <chrono>
 #include <deque>
+#include <memory>
+#include <optional>
 #include <set>
 #include <string>
 
 #include "core/arrange.h"
+#include "core/edit.h"
 #include "core/graph.h"
 #include "imgui.h"
 #include "io/audio_capture.h"
@@ -21,6 +24,11 @@ inline constexpr const char* kSceneExtension = "pulse";
 enum class Tool { Select, Node, Pen, Rect, Ellipse, Polygon, Star, Hand };
 
 enum class Layout { Beside, Below, Stacked, Count };  // where the nodes go; Count means "leave it"
+
+struct ArtPlace {
+  int node = 0;  // an Import node to give the drawing to, or 0 for a new one
+  std::optional<Vec2> canvas, graph;  // where a new one goes
+};
 
 struct App {
   Replay replay;  // first, because the sound card's thread writes to it until capture has stopped
@@ -70,7 +78,7 @@ struct App {
   std::string file;
   std::string status;
   std::chrono::steady_clock::time_point statusUntil{};
-  void say(const std::string& s) { status = s, statusUntil = std::chrono::steady_clock::now() + std::chrono::seconds(4); }  // ImGui's clock stands still while a file dialog is open
+  void say(const std::string& s) { status = s, statusUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(4000 + 40 * std::max(0, (int)s.size() - 50)); }  // ImGui's clock stands still while a file dialog is open
 
   // undo: whole-scene snapshots, taken once an edit has settled
   std::deque<std::string> undo, redo;
@@ -89,13 +97,40 @@ struct App {
 
   void deleteSelection();
   void duplicateSelection();
+  // The clipboard holds text, so copying works between scenes and between two open PulsePaths.
+  enum class PasteAs { Beside, InPlace, At };
+  std::string sceneId = newSceneId();
+  static std::string newSceneId();
+  std::string lastCopy;  // to put each further paste a bit further along
+  int pastes = 0;
+  bool copySelection();
+  void cutSelection();
+  void paste(PasteAs how = PasteAs::Beside, std::optional<Vec2> canvas = {}, std::optional<Vec2> nodes = {});
+  void combineSelection(Combine how);
   void groupSelection();
   void selectAll();  // in the canvas or the nodes, whichever was used last
   void deselectAll();
   void arrangeSelection(Arrange how);
   void ungroupSelection();
   void convertToPath();
+  void pointsToNodes(bool together);  // the selected points of the path being edited
+  void deletePoints();
+  void smoothPoints(bool smooth);
+  Node* editedPath() const;  // the path whose points the Edit points tool shows
   void finishPen(bool closed);
+
+  // Drawings from files. They are read in the background; the newest request wins.
+  using Place = ArtPlace;
+  void importArt(const std::string& path, Place where = {});
+  void importText(const std::string& name, const std::string& data, Place where = {});
+  void chooseArt(Place where = {});  // asks for the file first
+  void finishImport();               // called every frame
+  bool importToPaths(int node);      // false if it isn't one
+  void splitImport();                // one Import node for each part
+  struct Reading;
+  std::shared_ptr<Reading> reading;
+  std::vector<std::string> dropped;  // files let go over the window, until a panel takes them
+  Vec2 droppedAt;
   void cancelPen() { pen = {}; }
   void setTool(Tool t);
   void newScene(bool starter);
@@ -137,6 +172,7 @@ bool tintPicker(int& tint);
 void drawToolbar(App& a);
 void drawCanvas(App& a);
 void arrangeMenu(App& a);
+void combineMenu(App& a);  // the lines for combining the selection, inside an open menu
 void drawOutputOnly(App& a);
 void drawGraph(App& a);
 void drawProperties(App& a);
@@ -150,7 +186,7 @@ bool writeFile(const std::string& path, const std::string& data);
 std::string readFile(const std::string& path);  // empty when it cannot be read
 
 // file dialogs: native on Windows
-std::string askOpenFile(const char* filterName, const char* extension);
+std::string askOpenFile(const char* filterName, const char* extension);  // several extensions: "svg;ai"
 std::string askSaveFile(const char* filterName, const char* extension);
 std::string askFolder(const char* title);
 std::string wallpaperProjects();  // where Wallpaper Engine keeps a person's own wallpapers, or empty if it isn't installed

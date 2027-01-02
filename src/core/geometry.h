@@ -53,6 +53,7 @@ Color lerp(Color a, Color b, float t);
 // A Bezier anchor. Handles are stored relative to the anchor position.
 struct Anchor {
   Vec2 p, in, out;
+  int id = 0;  // set once the point has a node, and then it never changes
 };
 struct Contour {
   std::vector<Anchor> pts;
@@ -76,10 +77,23 @@ struct Rect {
 };
 
 // --- Shapes that flow through the wires ---------------------------------
+// Any number of colors, for gradients that come from imported art.
+struct Stops {
+  struct Stop {
+    float at;
+    Color color;
+  };
+  std::vector<Stop> list;  // sorted, at least two
+};
 struct Paint {
   enum Kind { None, Solid, Linear, Radial } kind = None;
   Color a, b;
   float angle = 0;  // degrees, linear only
+  // With stops, the gradient stays where the art has it instead of fitting the outline: `place` takes the
+  // line from (0,0) to (1,0), or the circle of radius 1 around (0,0), to the canvas.
+  std::shared_ptr<const Stops> stops;
+  Mat place;
+  bool stretched() const;  // a radial one that has become an ellipse
 };
 // Where a gradient starts and ends on a shape: shared by the screen and SVG.
 struct GradientLine {
@@ -166,6 +180,7 @@ Contour smoothThrough(const std::vector<Vec2>& pts, const std::vector<char>& cor
 enum class BoolOp { Union, Subtract, Intersect, Exclude };
 std::optional<Path> skiaBoolean(const Path& a, const Path& b, BoolOp op);  // nothing if Skia gives up
 Path booleanOp(const Path& a, const Path& b, BoolOp op);
+Path straightBoolean(const Path& a, const Path& b, BoolOp op, bool evenOdd = false);  // turns curves into short lines, and stays quick with very many points
 Path offsetPath(const Path& p, float amount, bool round);
 
 template <class F> Path displace(const Path& p, int perContour, F&& fn) {

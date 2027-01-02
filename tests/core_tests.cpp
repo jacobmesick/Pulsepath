@@ -4,9 +4,12 @@
 #include <cstring>
 
 #include "core/arrange.h"
+#include "core/edit.h"
+#include "core/artwork.h"
 #include "core/graph.h"
 #include "core/replay.h"
 #include "core/wallpaper.h"
+#include "import/import.h"
 using namespace pp;
 
 static int failures = 0, checks = 0;
@@ -573,8 +576,336 @@ static void svg() {
   fwrite(s.data(), 1, s.size(), o), fclose(o);
 }
 
+static ImportResult readSvg(const std::string& inside, const char* head = "viewBox=\"0 0 100 100\"") { return importFile("t.svg", "<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\" " + std::string(head) + ">" + inside + "</svg>"); }
+static void pathData() {
+  Path p = parsePathData("M10 10h20v20H10z m50,0 l10-10.5.5.5");
+  CHECK(p.size() == 2 && p[0].closed && p[0].pts.size() == 4 && !p[1].closed && p[1].pts.size() == 3);
+  NEAR(p[1].pts[0].p.x, 60, 1e-3), NEAR(p[1].pts[2].p.x, 70.5, 1e-3), NEAR(p[1].pts[2].p.y, 0, 1e-3);
+  Path arc = parsePathData("M0 50A50 50 0 01100 50");  // flags without spaces
+  NEAR(contourLength(arc[0]), kPi * 50, 0.2);
+  CHECK(parsePathData("M0 0L10 10 L oops 5 5")[0].pts.size() == 2);
+  CHECK(parsePathData("").empty() && parsePathData("L5 5").empty());
+}
+static void importing() {
+  auto near = [](Color c, float r, float g, float b) { return std::fabs(c.r - r) < 0.01f && std::fabs(c.g - g) < 0.01f && std::fabs(c.b - b) < 0.01f; };
+  // Style sheets, groups, and a shape without a color.
+  auto r = readSvg("<style>.a{fill:#f00} #b{fill:rgb(0,255,0)}</style><g transform=\"translate(10 0)\"><rect class=\"a\" width=\"40\" height=\"20\"/></g><circle id=\"b\" cx=\"80\" cy=\"10\" r=\"10\"/><rect y=\"50\" width=\"10\" height=\"10\"/>");
+  CHECK(r.error.empty() && r.art.items.size() == 3 && r.art.left.empty());
+  CHECK(near(r.art.items[0].item.fill.a, 1, 0, 0) && near(r.art.items[1].item.fill.a, 0, 1, 0) && r.art.items[2].bare && !r.art.items[0].bare);
+  NEAR(bounds(r.art.items[0].item.path).size().x, 40 * kArtSize / 90, 0.5);
+
+  // Holes by the even-odd rule, clipping and plain masks.
+  auto area = [](const ImportResult& r, size_t i = 0) { return std::fabs(signedArea(r.art.items.at(i).item.path)) * std::pow(r.toPage.scale(), 2); };
+  NEAR(area(readSvg("<path fill-rule=\"evenodd\" d=\"M0 0h90v90h-90zM30 30h30v30h-30z\"/>")), 7200, 5);
+  NEAR(area(readSvg("<clipPath id=\"c\"><rect width=\"20\" height=\"20\"/></clipPath><rect clip-path=\"url(#c)\" width=\"90\" height=\"10\"/>")), 200, 1);
+  NEAR(area(readSvg("<mask id=\"m\"><rect width=\"50\" height=\"50\" fill=\"#fff\"/><rect width=\"10\" height=\"50\"/></mask><rect mask=\"url(#m)\" width=\"90\" height=\"10\"/>")), 400, 1);
+
+  // Gradients with many colors, and everything that can't come along is named.
+  r = readSvg("<linearGradient id=\"g\"><stop stop-color=\"red\"/><stop offset=\".5\" stop-color=\"lime\"/><stop offset=\"1\" stop-color=\"blue\"/></linearGradient><rect width=\"10\" height=\"10\" fill=\"url(#g)\"/><text>hi</text><image/><image/>");
+  CHECK(r.art.items.at(0).item.fill.kind == Paint::Linear && r.art.items[0].item.fill.stops && r.art.items[0].item.fill.stops->list.size() == 3);
+  CHECK(r.art.left.find("text") != r.art.left.npos && r.art.left.find("2 pictures") != r.art.left.npos);
+
+  // Broken and hostile files.
+  CHECK(!readSvg("<use id=\"a\" href=\"#a\"/><g id=\"b\"><use href=\"#b\"/></g>").error.empty());
+  CHECK(!readSvg("").error.empty() && !importFile("a.svg", "").error.empty() && !importFile("a.svg", "MZ\x90 nonsense").error.empty());
+  std::string deep;
+  for (int i = 0; i < 20000; i++) deep += "<g>";
+  readSvg(deep + "<rect width=\"1\" height=\"1\"/>");
+  std::string bomb = "<g id=\"u0\"><rect width=\"9\" height=\"9\"/></g>";
+  for (int i = 1; i < 30; i++) bomb += "<g id=\"u" + std::to_string(i) + "\"><use href=\"#u" + std::to_string(i - 1) + "\"/><use href=\"#u" + std::to_string(i - 1) + "\"/></g>";
+  CHECK(!readSvg(bomb).error.empty());
+  CHECK(importFile("x.svg", "<!DOCTYPE svg [<!ENTITY a \"x\"><!ENTITY b \"&a;&a;&a;\">]><svg viewBox=\"0 0 9 9\"><title>&b;</title><rect width=\"9\" height=\"9\"/></svg>").error.empty());
+  std::string tangle = "<path fill-rule=\"evenodd\" d=\"M0 0";
+  srand(3);
+  for (int i = 0; i < 9000; i++) tangle += "L" + std::to_string(rand() % 1000) + " " + std::to_string(rand() % 1000);
+  CHECK(readSvg(tangle + "z\"/>").art.left.find("tangled") != std::string::npos);
+
+  // In a scene: kept inside the file, one part at a time, and undo only names it.
+  r = readSvg("<g id=\"one\"><rect width=\"40\" height=\"40\" fill=\"#00f\"/></g><g id=\"two\"><rect x=\"60\" width=\"40\" height=\"20\"/></g>");
+  CHECK(r.art.parts.size() == 2 && r.art.parts[1].name == "two");
+  Graph g;
+  Node* n = placeObject(g, "import", {1, 1, 1, 1}, {1, 1, 1, 1}, 2);
+  auto art = keepArtwork(std::move(r.art));
+  n->art = art;
+  const int id = n->id;
+  FrameContext f;
+  g.evaluate(f);
+  CHECK(g.find(id)->out[0].s->items.size() == 2);
+  CHECK(g.toJson().size() < 4000 && g.toJson().find(art->id) != std::string::npos);
+  for (bool whole : {false, true}) {
+    Graph back;
+    CHECK(back.fromJson(g.toJson(whole), nullptr));
+    back.find(id)->in[4].n = 2;
+    back.evaluate(f);
+    CHECK(back.find(id)->out[0].s->items.size() == 1);
+  }
+}
+
+// Puts a PDF together around one page of drawing. The tables at its end may be missing: reading doesn't need them.
+static ImportResult readPdf(const std::string& page, const std::string& resources = "", const std::string& more = "") {
+  return importFile("a.ai", "%PDF-1.5\n1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj\n2 0 obj <</Type/Pages/Count 1/Kids[3 0 R]>> endobj\n"
+    "3 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]/Contents 4 0 R/Resources<<" + resources + ">>>> endobj\n"
+    "4 0 obj <</Length " + std::to_string(page.size()) + ">> stream\n" + page + "\nendstream endobj\n" + more + "trailer <</Root 1 0 R>>\n%%EOF");
+}
+static void importingPdf() {
+  auto near = [](Color c, float r, float g, float b) { return std::fabs(c.r - r) < 0.02f && std::fabs(c.g - g) < 0.02f && std::fabs(c.b - b) < 0.02f; };
+  auto form = [](int id, const std::string& s, const std::string& group) {
+    return std::to_string(id) + " 0 obj <</Type/XObject/Subtype/Form/BBox[0 0 200 100]" + group + "/Length " + std::to_string(s.size()) + ">> stream\n" + s + "\nendstream endobj\n";
+  };
+  auto r = readPdf("1 0 0 rg 0 0 100 50 re f q 2 0 0 2 0 0 cm 0 1 0 RG 3 w 10 10 m 50 40 l S Q BT (hi) Tj ET");
+  CHECK(r.error.empty() && r.art.items.size() == 2 && r.art.left.find("text") != r.art.left.npos);
+  CHECK(near(r.art.items.at(0).item.fill.a, 1, 0, 0) && near(r.art.items.at(1).item.stroke.a, 0, 1, 0));
+  NEAR(r.art.items.at(1).item.strokeWidth * r.toPage.scale(), 6, 0.01);
+  CHECK(bounds(r.art.items[0].item.path).center().y > bounds(r.art.items[1].item.path).center().y - 200);  // a page counts from its bottom
+
+  // Layers become parts, a hidden one stays away, and a group fades as a whole.
+  r = readPdf("/OC /A BDC 0 0 10 10 re f EMC /OC /B BDC 0 0 50 50 re f EMC /OC /C BDC /G gs /F Do EMC", "/Properties<</A 5 0 R/B 6 0 R/C 8 0 R>>/ExtGState<</G<</ca 0.5>>>>/XObject<</F 7 0 R>>",
+    "5 0 obj <</Type/OCG/Name(Sky)>> endobj 6 0 obj <</Type/OCG/Name(Hidden)>> endobj 8 0 obj <</Type/OCG/Name(Sea)>> endobj\n" + form(7, "20 20 10 10 re f", "/Group<</S/Transparency>>") +
+    "1 0 obj <</Type/Catalog/Pages 2 0 R/OCProperties<</OCGs[5 0 R 6 0 R 8 0 R]/D<</OFF[6 0 R]>>>>>> endobj\n");
+  CHECK(r.error.empty() && r.art.items.size() == 2 && r.art.parts.size() == 2 && r.art.parts[0].name == "Sky");
+  NEAR(r.art.items.at(1).item.opacity * r.art.items[1].item.fill.a.a, 0.5, 0.01);
+
+  // Shapes that knock each other out don't add up.
+  std::string steps;
+  for (int i = 0; i < 400; i++) steps += "/G gs " + std::to_string(i * 0.1) + " 0 100 100 re f ";
+  r = readPdf("/F Do", "/XObject<</F 7 0 R>>", form(7, steps, "/Group<</S/Transparency/K true>>/Resources<</ExtGState<</G<</ca 0.3>>>>>>"));
+  CHECK(r.error.empty() && r.art.items.size() == 1);
+  NEAR(bounds(r.art.items.at(0).item.path).size().x * r.toPage.scale(), 139.9, 1);
+
+  // Cut off anywhere, or with numbers that make no sense, it never breaks.
+  const std::string whole = "%PDF-1.4\n1 0 obj <</Type/Page/MediaBox[0 0 9 9]/Contents 2 0 R>> endobj 2 0 obj <</Length 40>> stream\n1 0 0 rg 0 0 9 9 re f 99999999999 J\nendstream endobj";
+  CHECK(importFile("a.pdf", whole).art.items.size() == 1);
+  for (size_t i = 0; i < whole.size(); i++) importFile("a.pdf", whole.substr(0, i));
+  CHECK(!importFile("a.ai", "%PDF-1.4 nothing").error.empty());
+
+  // Combining survives numbers far off the canvas.
+  straightBoolean(makeRect({0, 0}, 1e20f, 5, 0), makeRect({3, 3}, 1e7f, 1e30f, 0), BoolOp::Union);
+}
+// A CorelDRAW file is made of named blocks inside each other.
+static std::string le(long long v, int n) {
+  std::string s;
+  for (int i = 0; i < n; i++) s += char(v >> 8 * i & 255);
+  return s;
+}
+static std::string block(const std::string& name, const std::string& data) { return name + le((long long)data.size(), 4) + data; }
+static std::string listOf(const std::string& kind, const std::string& data) { return block("LIST", kind + data); }
+static std::string corelRect(double x, double y, double w, double h, int fill, int holds = 0) {  // in inches, from its bottom left
+  auto inches = [](double v) { return le((long long)(v * 254000), 4); };
+  const int args = holds ? 3 : 2, data = 20 + args * 8;
+  std::string loda = le(data + 16 + (holds ? 4 : 0), 4) + le(args, 4) + le(20, 4) + le(20 + args * 4, 4) + le(1, 4);
+  for (int i = 0; i < args; i++) loda += le(data + (i ? 12 + (i - 1) * 4 : 0), 4);
+  if (holds) loda += le(0x1f45, 4);
+  loda += le(0x14, 4) + le(0x1e, 4) + inches(w) + inches(h) + inches(0) + le(fill, 4);
+  if (holds) loda += le(holds, 4);
+  std::string trfd = le(72, 4) + le(1, 4) + le(12, 4) + le(16, 4) + le(8, 2) + le(0, 6);
+  for (double v : {1., 0., x * 254000, 0., 1., y * 254000}) trfd.append((const char*)&v, 8);
+  return listOf("obj ", block("loda", loda) + block("trfd", trfd));
+}
+static void importingCdr() {
+  auto color = [](int id, int r, int g, int b) { return block("fill", le(id, 4) + le(1, 2) + le(0, 2) + le(5, 2) + le(0, 6) + le(b | g << 8 | r << 16, 4)); };
+  const std::string inside = listOf("clpt", listOf("grp ", block("spnd", le(7, 4)) + corelRect(0, 0, 4, 4, 2)));
+  const std::string body = color(1, 255, 0, 0) + color(2, 0, 0, 255) + inside + listOf("page", block("flgs", le(0, 4)) + corelRect(1, 1, 2, 1, 1, 7) + corelRect(-3, 0, 1, 1, 2) + corelRect(50, 0, 1, 1, 1));
+  const std::string file = block("RIFF", "CDR6" + body);
+  auto r = importFile("a.cdr", file);
+  // The one behind, the red one, and the part of the blue one that shows inside it. What lies beside the page is left out.
+  CHECK(r.error.empty() && r.art.items.size() == 3 && r.art.left.find("beside the page") != r.art.left.npos);
+  if (r.art.items.size() == 3) {
+    const Item &back = r.art.items[0].item, &red = r.art.items[1].item, &blue = r.art.items[2].item;
+    CHECK(back.fill.a.b == 1 && red.fill.a.r == 1 && blue.fill.a.b == 1 && blue.fill.a.r == 0);
+    const float k = r.toPage.scale() / 72;
+    NEAR(bounds(red.path).size().x * k, 2, 0.01);
+    NEAR(bounds(red.path).size().y * k, 1, 0.01);
+    NEAR(bounds(blue.path).size().x * k, 2, 0.01);
+    NEAR((bounds(red.path).min.x - bounds(back.path).min.x) * k, 4, 0.01);
+    NEAR((bounds(back.path).max.y - bounds(red.path).max.y) * k, 1, 0.01);
+  }
+  for (size_t i = 0; i < file.size(); i += 3) importFile("a.cdr", file.substr(0, i));
+  CHECK(!importFile("a.cdr", "RIFF....WAVE").error.empty() && !importFile("a.cdr", "PK\3\4 something else").error.empty());
+}
+static ImportResult readPs(const std::string& program) { return importFile("a.eps", "%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 200 100\n" + program); }
+static void importingPs() {
+  auto near = [](Color c, float r, float g, float b) { return std::fabs(c.r - r) < 0.02f && std::fabs(c.g - g) < 0.02f && std::fabs(c.b - b) < 0.02f; };
+  // A fill and a line around it stay one shape, and words made by the file itself work.
+  auto r = readPs("/box { 4 2 roll moveto 1 index 0 rlineto 0 exch rlineto neg 0 rlineto closepath } bind def 1 0 0 setrgbcolor 10 10 100 50 box gsave fill grestore 0 setgray 4 setlinewidth stroke showpage 0 0 9 9 rectfill");
+  CHECK(r.error.empty() && r.art.items.size() == 1 && r.art.left.empty());
+  CHECK(near(r.art.items.at(0).item.fill.a, 1, 0, 0) && near(r.art.items.at(0).item.stroke.a, 0, 0, 0));
+  NEAR(r.art.items.at(0).item.strokeWidth * r.toPage.scale(), 4, 0.01);
+  NEAR(bounds(r.art.items.at(0).item.path).size().x * r.toPage.scale(), 100, 0.01);
+
+  // Loops, clips, packed data and gradients. Pictures and text are named.
+  r = readPs("0 1 3 { 30 mul 0 20 20 rectfill } for gsave 0 50 50 50 rectclip << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 50 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >> shfill grestore\n"
+    "/Helvetica findfont 12 scalefont setfont 10 10 moveto (hi) show\n2 2 8 [2 0 0 2 0 0] currentfile /ASCIIHexDecode filter image\n00ff00ff>\n0 1 0 setrgbcolor 150 50 20 20 rectfill");
+  CHECK(r.error.empty() && r.art.items.size() == 6 && r.art.left.find("text") != r.art.left.npos && r.art.left.find("picture") != r.art.left.npos);
+  CHECK(r.art.items.at(4).item.fill.kind == Paint::Linear && near(r.art.items.at(5).item.fill.a, 0, 1, 0));
+
+  // Illustrator before version 9 leaves its own words unexplained.
+  r = importFile("old.ai", "%!PS-Adobe-3.0\n%%Creator: Adobe Illustrator(R) 8.0\n%%BoundingBox: 0 0 200 100\n%AI5_FileFormat 4.0\n%%EndProlog\nAdobe_Illustrator_AI5 /initialize get exec\n0 1 1 0 k\n10 10 m\n60 10 L\n60 60 L\nf\n"
+    "*u\n0 0 1 0 (Spot) 0.5 x\n100 10 m\n150 10 L\n150 60 L\n100 60 L\nf\n110 20 m\n110 50 L\n140 50 L\n140 20 L\nf\n*U\n0 To\n(x y) Tx\nTO\n%%Trailer");
+  CHECK(r.error.empty() && r.art.items.size() == 2 && r.art.items.at(1).item.path.get().size() == 2 && r.art.left.find("text") != r.art.left.npos);
+
+  // A file that goes wrong or never ends gives what it drew, and one cut off anywhere never breaks.
+  r = readPs("0 0 10 10 rectfill nonsense 20 20 10 10 rectfill");
+  CHECK(r.error.empty() && r.art.items.size() == 1 && r.art.left.find("error") != r.art.left.npos);
+  CHECK(readPs("/a { a a } def 0 0 10 10 rectfill a").art.items.size() == 1);
+  CHECK(readPs("0 0 10 10 rectfill { 100000 string pop } loop").art.items.size() == 1);
+  const std::string whole = "%!PS\n/f { dup mul } def [1 2 (a\\051) <ff> << /a 1 >>] pop 3 f 0 0 9 9 rectfill currentfile eexec d9d66f633b846a98";
+  CHECK(importFile("a.ps", whole).art.items.size() == 1);
+  for (size_t i = 5; i < whole.size(); i++) importFile("a.ps", whole.substr(0, i));
+}
+
+static void copyAndCombine() {
+  Graph g;
+  FrameContext f;
+  const int a = placeObject(g, "rect", {1, 0, 0, 1}, {0, 0, 0, 0}, 2)->id, b = placeObject(g, "ellipse", {0, 0, 1, 1}, {0, 0, 0, 0}, 2)->id;
+  auto pin = [&](Graph& k, int n, const char* name) -> float& { return k.find(n)->in[k.find(n)->inputIndex(name)].n; };
+  const int lfo = g.add("lfo")->id;  // drives both
+  g.connect(lfo, 0, a, g.find(a)->inputIndex("Rotation")), g.connect(lfo, 0, b, g.find(b)->inputIndex("Rotation"));
+  g.expose(a, g.find(a)->inputIndex("X"))->midiNumber = 7;
+  g.evaluate(f);
+  const size_t nodes = g.nodes.size(), shows = g.result()->items.size();
+  CHECK(shows == 2);
+
+  // A shape brings its Style; the shared driver is wired again in the same scene, and copied into another one.
+  const std::string text = copyNodes(g, {a}, true, "one");
+  CHECK(isCopy(text) && !isCopy("{}") && !isCopy("hello") && copyNodes(g, {}, true, "one").empty());
+  auto made = pasteNodes(g, text, "one");
+  CHECK(made.nodes.size() == 2 && made.picked.size() == 1 && g.nodes.size() == nodes + 2 && g.controls.size() == 1 && g.controls[0].node == a);
+  g.evaluate(f);
+  CHECK(g.result()->items.size() == 3);
+  moveShapes(g, made.picked, Vec2{300, 200});
+  g.evaluate(f);
+  NEAR(bounds(g.result()->items[2].path).center().x, 300, 0.1), NEAR(bounds(g.result()->items[2].path).center().y, 200, 0.1);
+  for (int id : made.nodes) g.remove(id);
+  Graph other;
+  made = pasteNodes(other, text, "two");
+  other.evaluate(f);
+  CHECK(made.nodes.size() == 3 && other.controls.empty() && other.result()->items.size() == 1);
+  CHECK(pasteNodes(other, "{\"app\":\"Pulsepath\",\"copied\":3}", "two").nodes.empty());
+
+  // As nodes: only those, with the wires they had.
+  made = pasteNodes(g, copyNodes(g, {a}, false, "one"), "one", Vec2{5, 6});
+  CHECK(made.nodes.size() == 1 && g.linkInto(*made.nodes.begin(), g.find(a)->inputIndex("Rotation")) && g.find(*made.nodes.begin())->pos.x == 5);
+  g.remove(*made.nodes.begin());
+
+  // The one in front cuts the one behind, which keeps its colors and its place. Both can still be found.
+  g.disconnect(a, g.find(a)->inputIndex("Rotation")), g.disconnect(b, g.find(b)->inputIndex("Rotation"));
+  for (int n : {a, b}) pin(g, n, "X") = 500, pin(g, n, "Y") = 500, pin(g, n, "Width") = pin(g, n, "Height") = 200;
+  pin(g, b, "X") = 600;
+  const int third = placeObject(g, "rect", {0, 1, 0, 1}, {0, 0, 0, 0}, 2)->id;
+  pin(g, third, "X") = 1500;
+  g.evaluate(f);
+  const std::string before = g.toJson();
+  CHECK(combinable(g, {a}).empty() && combinable(g, {a, b}).size() == 2);
+  std::set<int> every;
+  for (auto& n : g.nodes) every.insert(n->id);
+  CHECK(combinable(g, every).size() == 3);
+  auto area = [&](size_t i = 0) { g.evaluate(f); return std::fabs(signedArea(g.result()->items.at(i).path)); };
+  const float half = kPi * 100 * 100 / 2;
+  const int mix = combineShapes(g, {a, b}, Combine::FrontCuts);
+  NEAR(area(), 40000 - half, 250);
+  CHECK(mix && g.result()->items.size() == 2 && g.result()->items[0].source == a && g.result()->items[0].fill.a.r == 1);
+  auto in = ingredients(g);
+  CHECK(in.size() == 2 && in[0].set == in[1].set);
+  for (auto& p : in) NEAR(bounds(p.item.path).center().x, p.item.source == a ? 500 : 600, 0.5);
+  // Asked again it cuts the other way round; another mode replaces it.
+  CHECK(combinable(g, {a, b}).size() == 1 && combineShapes(g, {a, b}, Combine::FrontCuts) == mix);
+  NEAR(area(), half, 250);
+  combineShapes(g, {a, b}, Combine::Union);
+  NEAR(area(), 40000 + half, 250);
+  // Both move together, and a combination can be combined further.
+  const float x = pin(g, a, "X");
+  moveShapes(g, {a, b}, {}, {50, 0});
+  NEAR(pin(g, a, "X"), x + 50, 0.1), NEAR(pin(g, b, "X"), 650, 0.1);
+  NEAR(area(), 40000 + half, 250);
+  pin(g, third, "X") = 550, pin(g, third, "Y") = 500, pin(g, third, "Width") = 50, pin(g, third, "Height") = 50;
+  g.evaluate(f);
+  CHECK(combineShapes(g, {a, b, third}, Combine::FrontCuts));
+  NEAR(area(), 40000 + half - 2500, 250);
+  CHECK(g.result()->items.size() == 1 && ingredients(g).size() == 3);
+  // Copied whole, with the nodes that combine them.
+  made = pasteNodes(g, copyNodes(g, {a, b, third}, true, "one"), "one");
+  CHECK(made.picked.size() == 3);
+  NEAR(area(1), 40000 + half - 2500, 250);
+
+  g.fromJson(before), g.evaluate(f);
+  combineShapes(g, {a, b}, Combine::BackCuts);
+  g.evaluate(f);
+  CHECK(g.result()->items.at(0).source == b && g.result()->items.size() == 2);
+  NEAR(area(), half, 250);
+}
+
+static void pointNodes() {
+  Graph g;
+  const int path = placeObject(g, "path", {1, 1, 1, 1}, {1, 1, 1, 1}, 2)->id;
+  auto P = [&]() -> Path& { return g.find(path)->path; };
+  P() = makeEllipse({500, 500}, 200, 200);
+  P().push_back(makeRect({900, 500}, 100, 100, 0)[0]);
+  FrameContext f;
+  auto drawn = [&](int c, int i) { g.evaluate(f); return g.find(path)->out[0].s->items[0].path.get()[c].pts[i]; };
+  auto made = g.addPointNodes(path, {{0, 1}, {1, 2}}, false);
+  CHECK(made.size() == 2 && g.find(made[0])->def->type == "curvepoint" && g.find(made[1])->def->type == "point");
+  CHECK(g.addPointNodes(path, {{0, 1}}, false).empty());  // one each is enough
+  auto pin = [&](int n, const char* name) -> float& { return g.find(n)->in[g.find(n)->inputIndex(name)].n; };
+  const Vec2 was = P()[0].pts[1].p, in = P()[0].pts[1].in;
+  NEAR(pin(made[0], "X"), was.x, 1e-3);
+  NEAR(drawn(0, 1).p.x, was.x, 1e-3);
+
+  // Typing a number moves the drawn point; moving the drawn point changes the number.
+  pin(made[0], "X") = was.x + 40;
+  NEAR(drawn(0, 1).p.x, was.x + 40, 1e-3), NEAR(P()[0].pts[1].p.x, was.x + 40, 1e-3), NEAR(length(drawn(0, 1).in - in), 0, 1e-3);
+  P()[0].pts[1].p.x = was.x;
+  NEAR(drawn(0, 1).p.x, was.x, 1e-3), NEAR(pin(made[0], "X"), was.x, 1e-3);
+
+  // A wire moves it without changing the drawing, and a smooth point stays smooth.
+  const int lfo = g.add("number") ? g.nodes.back()->id : 0;
+  CHECK(lfo);
+  g.find(lfo)->in[0].n = 60;
+  CHECK(g.connect(lfo, 0, made[0], g.find(made[0])->inputIndex("Move Y")));
+  NEAR(drawn(0, 1).p.y, was.y + 60, 1e-3), NEAR(P()[0].pts[1].p.y, was.y, 1e-3);
+  pin(made[0], "Handle 1 X") = -70, pin(made[0], "Handle 1 Y") = 10;
+  Anchor q = drawn(0, 1);
+  NEAR(dot(normalize(q.in), normalize(q.out)), -1, 1e-3), NEAR(q.in.x, -70, 1e-3);
+  CHECK(!g.connect(made[0], 0, lfo, 0) && !g.connect(lfo, 0, path, 4));  // points only go into paths
+
+  // Several together spread around their own middle.
+  auto all = g.addPointNodes(path, {{1, 0}, {1, 1}, {1, 2}, {1, 3}}, true);
+  CHECK(all.size() == 1);
+  pin(all[0], "Spread") = 2;
+  NEAR(drawn(1, 0).p.x, 800, 1e-2);
+  pin(all[0], "Spread") = 1;
+
+  // MIDI on a point.
+  g.learning = (int)(g.expose(made[0], 0) - g.controls.data());
+  g.midiMessage(0, 7, 1, false);
+  for (int i = 0; i < 60; i++) g.evaluate(f);
+  NEAR(drawn(0, 1).p.x, std::round(was.x) + 200, 0.5);
+  g.expose(made[1], 0);
+
+  // Deleting a point takes its node, its wires and its control. Others keep theirs, and undo restores it.
+  const std::string before = g.toJson();
+  const size_t nodes = g.nodes.size(), wires = g.links.size();
+  P()[0].pts.erase(P()[0].pts.begin() + 1);
+  CHECK(g.forgetLostPoints() == 1 && !g.find(made[0]) && g.find(made[1]) && g.find(lfo));
+  CHECK(g.nodes.size() == nodes - 1 && g.links.size() == wires - 2 && g.controls.size() == 1 && g.controls[0].node == made[1]);
+  P()[1].pts.erase(P()[1].pts.begin());  // the other node still means the same point
+  CHECK(g.forgetLostPoints() == 0 && g.find(all[0])->points.size() == 3);
+  pin(made[1], "Y") = 777;
+  NEAR(drawn(1, 1).p.y, 777, 1e-3);
+  CHECK(g.fromJson(before, nullptr) && g.nodes.size() == nodes && g.links.size() == wires && g.controls.size() == 2);
+  NEAR(drawn(0, 1).p.x, std::round(was.x) + 200, 0.5);
+  pin(made[0], "X") = 321;  // straight after loading too
+  NEAR(drawn(0, 1).p.x, 321, 1e-3);
+
+  // A sharp point that becomes a curve gets handle settings.
+  P()[1].pts[2].in = {-20, 0}, P()[1].pts[2].out = {20, 0};
+  g.evaluate(f);
+  CHECK(g.find(made[1])->def->type == "curvepoint"), NEAR(pin(made[1], "Handle 2 X"), 20, 1e-3);
+  g.remove(path);
+  CHECK(!g.find(made[0]) && !g.find(made[1]) && !g.find(all[0]) && g.find(lfo));
+}
+
 int main() {
-  geometry(), direction(), trimming(), warping(), booleans(), audio(), beatDetection(), graphRules(), everyNodeSurvives(), openingScene(), saveAndLoad(), midiLearn(), decimals(), replay(), grouping(), arranging(), bigScenes(), wallpaper(), palettes(), triggers(), svg();
+  geometry(), direction(), trimming(), warping(), booleans(), audio(), beatDetection(), graphRules(), everyNodeSurvives(), openingScene(), saveAndLoad(), midiLearn(), decimals(), replay(), grouping(), arranging(), bigScenes(), wallpaper(), palettes(), triggers(), svg(), pathData(), importing(), importingPdf(), importingPs(), importingCdr(), copyAndCombine(), pointNodes();
   printf("%d node types. %d checks, %d failed\n", (int)nodeLibrary().size(), checks, failures);
   return failures != 0;
 }

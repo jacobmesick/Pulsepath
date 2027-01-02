@@ -19,16 +19,21 @@ include(cmake/deps.cmake)
 include(cmake/skia.cmake)
 
 file(GLOB clipper_src "${Clipper2_DIR_}/CPP/Clipper2Lib/src/*.cpp")
-file(GLOB core_src CONFIGURE_DEPENDS src/core/*.cpp src/core/*.h)
-add_library(pulsepath_core STATIC ${core_src} ${clipper_src})
+file(GLOB core_src CONFIGURE_DEPENDS src/core/*.cpp src/core/*.h src/import/*.cpp src/import/*.h)
+file(GLOB cdr_src CONFIGURE_DEPENDS third_party/libcdr/*.cpp)
+add_library(pulsepath_core STATIC ${core_src} ${clipper_src} ${cdr_src})
+set_source_files_properties(${cdr_src} PROPERTIES COMPILE_OPTIONS "-w")
 target_include_directories(pulsepath_core PUBLIC src)
 target_link_libraries(pulsepath_core PUBLIC skia)
-target_include_directories(pulsepath_core SYSTEM PRIVATE "${Clipper2_DIR_}/CPP/Clipper2Lib/include" "${json_DIR_}/include")
+target_include_directories(pulsepath_core SYSTEM PRIVATE "${Clipper2_DIR_}/CPP/Clipper2Lib/include" "${json_DIR_}/include" third_party/libcdr)
 
 enable_testing()
 add_executable(core_tests tests/core_tests.cpp)
 target_link_libraries(core_tests PRIVATE pulsepath_core)
 add_test(NAME core COMMAND core_tests)
+# Reads drawings and writes what PulsePath made of them as SVG, to compare with the originals.
+add_executable(import_check tests/import_check.cpp)
+target_link_libraries(import_check PRIVATE pulsepath_core)
 
 # --- the program ---
 set(GLFW_BUILD_DOCS OFF)

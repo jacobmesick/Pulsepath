@@ -8,23 +8,35 @@
 #include <unordered_map>
 #include <vector>
 
+#include "artwork.h"
 #include "audio_analysis.h"
 #include "geometry.h"
 #include "palette.h"
 
 namespace pp {
 
-enum class Type { Number, Color, Shape };
+enum class Type { Number, Color, Shape, Point };
+inline bool wireOnly(Type t) { return t == Type::Shape || t == Type::Point; }  // nothing to type in by hand
+// What a Point node does to the points of a path.
+struct PointMove {
+  std::vector<int> points;  // their Anchor::id
+  Vec2 add, in, out;        // in and out: to the handles
+  float turn = 0, scale = 1;
+  bool smooth = false;
+};
+bool movePoints(Path& path, const PointMove& m);  // false when it has none of them
 
 struct Value {
   Type type = Type::Number;
   float n = 0;
   Color c;
   ShapePtr s;
+  std::shared_ptr<const PointMove> m;
   Value() = default;
   Value(float v) : n(v) {}
   Value(Color v) : type(Type::Color), c(v) {}
   Value(ShapePtr v) : type(Type::Shape), s(std::move(v)) {}
+  Value(std::shared_ptr<const PointMove> v) : type(Type::Point), m(std::move(v)) {}
   Value as(Type t) const;
 };
 
@@ -38,6 +50,7 @@ struct Pin {
   enum Kind { Slider, Int, Toggle, Choice, Button } kind = Slider;
   std::vector<std::string> options;  // for Choice
   const char* unit = "";
+  bool drawn = false;    // starts where the drawing has it, so it has no default of its own
   bool repeats = false;  // last input of a node that keeps growing (Layers)
 };
 
@@ -94,6 +107,13 @@ struct Node {
   std::vector<float> state;
   bool collapsed = false;   // show only what is wired
   Path path;                // drawn anchors, for the Pen Path node
+  std::vector<int> points;       // the Anchor::id of each point a Point node stands for
+  std::array<float, 6> seen{};  // where that point was when it and the node last agreed
+  Path moved;               // the path with its Point nodes applied, while there are any
+  ArtPtr art;               // the drawing an Import node holds
+  ShapePtr artShape;        // that drawing in place, kept while nothing about it changes
+  std::array<float, 9> artKey{};
+  const Artwork* artFrom = nullptr;
   int group = 0;            // the Group it sits in, or 0
   const Pin& pin(int i) const { return def->in[std::min<size_t>(i, def->in.size() - 1)]; }
   int inputIndex(const std::string& pinName) const;
@@ -160,6 +180,18 @@ class Graph {
   // Copies groups whose nodes were all copied. `copies` maps old node to new.
   void copyGroups(const std::map<int, int>& copies);
 
+  // Brings in the nodes of another graph, with their wires and groups but without controls. Those already in
+  // `ids` (old to new) are wired to instead; the new ones are added to it.
+  void absorb(const Graph& from, std::map<int, int>& ids, Vec2 shift);
+
+  // --- points of a path as nodes ---
+  // One node for each point that has none yet, or one that moves them together. Returns the new nodes.
+  std::vector<int> addPointNodes(int path, const std::set<std::pair<int, int>>& anchors, bool together);
+  std::vector<Node*> pointNodes(int path, int anchorId = 0) const;  // all of them, or those of one point
+  Node* pathOf(const Node& point) const;
+  // After points were deleted: removes their nodes, with every wire and control on them. Returns how many.
+  int forgetLostPoints();
+
   void evaluate(const FrameContext& f);
   ShapePtr result() const;
   Color background() const;
@@ -172,7 +204,9 @@ class Graph {
   int learning = -1;  // index into controls waiting for a knob, or -1
   void midiMessage(int channel, int number, float value01, bool isNote);
 
-  std::string toJson() const;
+  // Imported drawings can be large, so they are only written `withArt` for a file that leaves this
+  // program. Otherwise they are named, and fromJson finds them again by that name.
+  std::string toJson(bool withArt = false) const;
   bool fromJson(const std::string& text, std::string* error = nullptr);
 
  private:
@@ -180,6 +214,8 @@ class Graph {
   void normalizeRepeats(Node& n);
   void stepControls(float dt);
   void pruneGroups();
+  void syncPoints();
+  void meetPoint(Node& n);
   std::vector<Node*> order() const;
 
   // Where everything is, so that big scenes don't search the lists for every pin of every
@@ -201,9 +237,13 @@ class Graph {
 };
 
 Graph starterScene();
+// The Layers node that makes the picture, created together with the output if there is none.
+int pictureLayers(Graph& g);
 // Adds a shape node to the picture: wires it through a Style node into Layers
 // and the output, creating those if needed. Returns the shape node.
 Node* placeObject(Graph& g, const std::string& type, Color fill, Color stroke, float strokeWidth);
+// The same without a Style, for what brings its own colors.
+Node* placeObject(Graph& g, const std::string& type);
 
 // Which settings a palette click changes for a selected node: its own colors, or those of
 // the nearest Style or Gradient on its wires. Pins are -1 where there is nothing to set.

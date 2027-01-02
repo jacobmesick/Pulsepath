@@ -41,7 +41,7 @@ std::map<std::string, std::string> wallpaperFiles(const Graph& g, const std::str
     if (!n || c.pin >= (int)n->in.size() || g.linkInto(c.node, c.pin)) continue;
     const Pin& p = n->pin(c.pin);
     const Value& v = n->in[c.pin];
-    if (p.type == Type::Shape || p.kind == Pin::Button) continue;
+    if (wireOnly(p.type) || p.kind == Pin::Button) continue;
     json q{{"order", order++}, {"text", c.label.empty() ? n->title() + " " + p.name : c.label}};
     if (p.type == Type::Color) {
       q["type"] = "color", q["value"] = colorText(v.c);
@@ -80,7 +80,7 @@ std::map<std::string, std::string> wallpaperFiles(const Graph& g, const std::str
   json project{{"contentrating", "Everyone"}, {"description", "Made with PulsePath"}, {"file", "index.html"},
                {"general", {{"properties", props}, {"supportsaudioprocessing", true}}},
                {"preview", "preview.jpg"}, {"tags", json::array({"Abstract"})}, {"title", title}, {"type", "web"}, {"version", 0}};
-  json scene{{"graph", g.toJson()}, {"controls", controls}};
+  json scene{{"graph", g.toJson(true)}, {"controls", controls}};
   auto text = [](const json& j, int indent) { return j.dump(indent, ' ', false, json::error_handler_t::replace); };
   std::map<std::string, std::string> f;
   f["project.json"] = text(project, 2) + "\n";
