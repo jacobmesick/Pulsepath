@@ -1,4 +1,7 @@
 // Small self-contained checks for everything that does not need a window.
+#include <array>
+#include <complex>
+#include <random>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -406,6 +409,74 @@ static void bigScenes() {  // many nodes run on several threads and are found th
   transform(q, Mat::translate(50, 0));
   CHECK(bounds(p.path).max.x == 5 && bounds(q.path).max.x == 55);
 }
+// Stands in for Wallpaper Engine: adds up everything inside each of its bands, scaled so that pink noise gives what people measured.
+struct WallpaperEars {
+  std::array<float, kSpectrumBands> scale;
+  WallpaperEars() {
+    scale.fill(1);
+    std::array<double, kSpectrumBands> sum{};
+    std::mt19937 rng(1);
+    std::uniform_real_distribution<float> phase(0, 6.2831853f);
+    for (int n = 0; n < 60; n++) {
+      std::vector<float> x(kFftSize);
+      for (int f = 1; f < 700; f++) {  // pink noise: each step of 23.4 Hz weaker than the one before
+        const float p = phase(rng), a = 0.02f / std::sqrt((float)f);
+        for (int i = 0; i < kFftSize; i++) x[i] += a * std::sin(6.2831853f * f * i / kFftSize + p);
+      }
+      auto v = hear(x.data());
+      for (int b = 0; b < kSpectrumBands; b++) sum[b] += v[b] / 60;
+    }
+    for (int b = 0; b < kSpectrumBands; b++) scale[b] = kWallpaperPink[b] / (float)sum[b];
+  }
+  std::array<float, kSpectrumBands> hear(const float* x) const {
+    std::array<float, kSpectrumBands> v{};
+    constexpr int kUsed = 1600;  // a thirtieth of a second
+    static const auto wave = [] {
+      std::vector<std::complex<float>> w(kFftSize);
+      for (int i = 0; i < kFftSize; i++) w[i] = std::polar(1.f, -6.2831853f * i / kFftSize);
+      return w;
+    }();
+    for (int b = 0; b < kSpectrumBands; b++)
+      for (int f = (int)std::lround(wallpaperBandFrequency((float)b) / 23.4375f), e = (int)std::lround(wallpaperBandFrequency(b + 1.f) / 23.4375f); f < e; f++) {
+        std::complex<float> c = 0;
+        for (int i = 0; i < kUsed; i++) c += wave[(size_t)f * i % kFftSize] * (x[kFftSize - kUsed + i] * (0.5f - 0.5f * std::cos(6.2831853f * i / kUsed)));
+        v[b] += std::abs(c) * scale[b];
+      }
+    return v;
+  }
+};
+// The same music must move a wallpaper as much as it moves PulsePath, loud or quiet.
+static void wallpaperSound() {
+  const WallpaperEars ears;
+  std::vector<float> hiss(600 * 800 + kFftSize);  // hi-hats
+  std::mt19937 rng(2);
+  for (auto& v : hiss) v = 0.1f * ((float)rng() / 4294967296.f - 0.5f);
+  for (float volume : {1.f, 0.1f}) {
+    AudioAnalyzer full, bands;
+    float sum[2][4] = {};
+    int beats[2] = {};
+    constexpr int kFrames = 600;
+    std::array<float, kSpectrumBands> heard{};
+    std::vector<float> x(kFftSize);
+    double t = 0;
+    for (int i = 0; i < kFrames; i++, t += 1 / 60.) {
+      for (int k = 0; k < kFftSize; k++) {
+        const double s = t + (k - kFftSize) / 48000.0, since = s < 0 ? 9 : std::fmod(s, 0.5), hat = std::fmod(s + 1, 0.25);
+        x[k] = volume * (float)(0.6 * std::sin(6.2832 * 60 * since) * std::exp(-since * 14) + 0.08 * std::sin(6.2832 * 440 * s) + hiss[(size_t)(i * 800 + k)] * std::exp(-hat * 30));
+      }
+      if (i % 2 == 0) heard = ears.hear(x.data());  // 30 times a second
+      auto& a = full.process(x.data(), 48000, 1 / 60.f);
+      auto& c = bands.processBands(heard.data(), 1 / 60.f);
+      int w = 0;
+      for (auto* q : {&a, &c}) sum[w][0] += q->bass, sum[w][1] += q->mid, sum[w][2] += q->treble, sum[w][3] += q->level, beats[w++] += q->beat;
+    }
+    printf("  PulsePath and wallpaper: bass %.2f %.2f  mid %.2f %.2f  treble %.2f %.2f  level %.2f %.2f  beats %d %d\n", sum[0][0] / kFrames, sum[1][0] / kFrames, sum[0][1] / kFrames,
+           sum[1][1] / kFrames, sum[0][2] / kFrames, sum[1][2] / kFrames, sum[0][3] / kFrames, sum[1][3] / kFrames, beats[0], beats[1]);
+    CHECK(std::abs(beats[0] - beats[1]) <= 2 && beats[0] > 17);
+    for (int k = 0; k < 4; k++) CHECK(sum[1][k] > sum[0][k] * 0.7f && sum[1][k] < sum[0][k] * 1.5f);
+    CHECK(bands.frame().waveform.size() == full.frame().waveform.size());
+  }
+}
 static void wallpaper() {
   Graph g = starterScene();
   auto f = wallpaperFiles(g, "A \"quoted\" <name>", "ENGINE");
@@ -425,29 +496,8 @@ static void wallpaper() {
   CHECK(s.find("\"cc0_21\"") != std::string::npos && s.find("\"cc0_21\"") == s.rfind("\"cc0_21\"") && s.find("\"Filter\"") != std::string::npos && s.find("\"note0_36\"") != std::string::npos);
   CHECK(s.find("\"Background\"") != std::string::npos && q["scene.js"].find("\"midi\":[0,21,0,0.5]") != std::string::npos);
 
-  // A spectrum alone must give much the same music as the samples it came from.
-  AudioAnalyzer full, bands;
-  float sum[2][4] = {};
-  int beats[2] = {};
-  std::vector<float> x(kFftSize);
-  double t = 0;
-  for (int i = 0; i < 1200; i++, t += 1 / 60.) {
-    for (int k = 0; k < kFftSize; k++) {
-      double s = t + (k - kFftSize) / 48000.0, since = s < 0 ? 9 : std::fmod(s, 0.5);
-      x[k] = (float)(0.6 * std::sin(6.2832 * 60 * since) * std::exp(-since * 14) + 0.08 * std::sin(6.2832 * 440 * s) + 0.03 * std::sin(6.2832 * 6000 * s));
-    }
-    auto& a = full.process(x.data(), 48000, 1 / 60.f);
-    float raw[kSpectrumBands];  // undo what the analyzer does on top of the bare loudness
-    for (int b = 0; b < kSpectrumBands; b++) raw[b] = std::pow(a.spectrum[b], 1 / 0.7f) / std::sqrt(std::max(bandFrequency((float)b), 60.f) / 60.f) * 0.3f;
-    auto& c = bands.processBands(raw, 1 / 60.f);
-    int w = 0;
-    for (auto* q : {&a, &c}) sum[w][0] += q->bass, sum[w][1] += q->mid, sum[w][2] += q->treble, sum[w][3] += q->level, beats[w++] += q->beat;
-  }
-  printf("  spectrum only: bass %.2f %.2f  mid %.2f %.2f  treble %.2f %.2f  level %.2f %.2f  beats %d %d\n", sum[0][0] / 1200, sum[1][0] / 1200, sum[0][1] / 1200,
-         sum[1][1] / 1200, sum[0][2] / 1200, sum[1][2] / 1200, sum[0][3] / 1200, sum[1][3] / 1200, beats[0], beats[1]);
-  CHECK(std::abs(beats[0] - beats[1]) <= 2 && beats[0] > 35);
-  for (int k = 0; k < 4; k++) CHECK(sum[1][k] > sum[0][k] * 0.5f && sum[1][k] < sum[0][k] * 2);
-  CHECK(bands.frame().waveform.size() == full.frame().waveform.size());
+  CHECK(s.find("\"value\": 100") != std::string::npos && wallpaperFiles(g, "x", "", m, 1.5f)["project.json"].find("\"value\": 150") != std::string::npos);
+  wallpaperSound();
 }
 static void grouping() {
   Graph g = starterScene();

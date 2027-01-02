@@ -21,18 +21,21 @@ struct AudioFrame {
 };
 float bandFrequency(float band);  // lower edge of a (fractional) spectrum band, in Hz
 
+extern const std::array<float, kSpectrumBands> kWallpaperPink;  // Wallpaper Engine's 64 values for pink noise
+float wallpaperBandFrequency(float band);                       // lower edge of one of its bands, in Hz
+
 class AudioAnalyzer {
  public:
   // `mono` holds the most recent kFftSize samples, oldest first.
   const AudioFrame& process(const float* mono, int sampleRate, float dt);
-  // For hosts that only give a spectrum (Wallpaper Engine): kSpectrumBands loudness values, low to high, 0 or more.
+  // For Wallpaper Engine, which only gives a spectrum: its 64 values for one side, low to high, 0 or more.
   const AudioFrame& processBands(const float* bands, float dt);
   const AudioFrame& frame() const { return out_; }
   bool autoLevel = true;
   float gain = 1;
 
  private:
-  void levels(std::array<float, kSpectrumBands>& raw, float dt);  // spectrum, bass, mid, treble
+  void levels(const std::array<float, kSpectrumBands>& raw, float dt, float quietest);  // spectrum, bass, mid, treble
   void beat(float dt);
   AudioFrame out_;
   double waveTime_ = 0;

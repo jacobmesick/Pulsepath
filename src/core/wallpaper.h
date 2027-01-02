@@ -8,6 +8,6 @@ namespace pp {
 // people's own settings for the wallpaper are kept under it.
 std::string wallpaperKey(const Control& c);
 
-// Every file but the preview picture, by name. `engine` is assets/wallpaper/engine.js.
-std::map<std::string, std::string> wallpaperFiles(const Graph& g, const std::string& title, const std::string& engine, const MidiState& midi = {});
+// Every file but the preview picture, by name. `engine` is assets/wallpaper/engine.js, `reaction` is the Gain from the Audio menu.
+std::map<std::string, std::string> wallpaperFiles(const Graph& g, const std::string& title, const std::string& engine, const MidiState& midi = {}, float reaction = 1);
 }  // namespace pp

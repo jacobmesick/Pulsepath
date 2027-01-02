@@ -81,21 +81,52 @@ const AudioFrame& AudioAnalyzer::process(const float* x, int rate, float dt) {
     for (int i = (int)std::ceil(f0 / hzPerBin); i < f1 / hzPerBin; i++) m = std::max(m, mag((float)i));
     raw[b] = m;
   }
-  levels(raw, dt);
+  for (int b = 0; b < kSpectrumBands; b++) raw[b] *= std::sqrt(std::max(bandFrequency((float)b), 60.f) / 60.f);
+  levels(raw, dt, 0.004f);
   out_.level = std::clamp(rms * (autoLevel ? out_.autoGain * 0.6f : gain * 2), 0.f, 1.f);
   out_.waveform.assign(x + kFftSize / 2, x + kFftSize);
   beat(dt);
   return out_;
 }
 
+// What Wallpaper Engine reports, on average, for pink noise (people who make visualizers measured it): far more treble
+// than bass, because it adds up everything inside a band and its high bands are wide.
+const std::array<float, kSpectrumBands> kWallpaperPink = {
+  1.18f, 0.852f, 0.688f, 0.638f, 0.545f, 0.507f, 0.468f, 0.442f, 0.42f, 0.415f, 0.413f, 0.406f, 0.399f, 0.382f, 0.383f, 0.375f,
+  0.366f, 0.376f, 0.398f, 0.394f, 0.379f, 0.394f, 0.385f, 0.391f, 0.381f, 0.402f, 0.402f, 0.4f, 0.398f, 0.511f, 0.662f, 0.663f,
+  0.742f, 0.746f, 0.848f, 0.857f, 0.964f, 0.998f, 1.06f, 1.11f, 1.18f, 1.26f, 1.32f, 1.37f, 1.5f, 1.53f, 1.62f, 1.71f,
+  1.77f, 1.85f, 1.92f, 2.01f, 2.08f, 2.16f, 2.22f, 2.27f, 2.32f, 2.36f, 2.4f, 2.4f, 2.43f, 2.39f, 2.4f, 2.36f};
+// Its bands are one 23.4 Hz step each up to about 680 Hz, then widen evenly to 15 kHz.
+float wallpaperBandFrequency(float b) {
+  constexpr float kStep = 48000.f / 2048, kEven = 28;
+  return kStep * (b < kEven ? b + 1 : 29 * std::pow(640 / 29.f, (b - kEven) / (kSpectrumBands - kEven)));
+}
+static float wallpaperBand(float hz) {  // the other way round
+  constexpr float kStep = 48000.f / 2048, kEven = 28;
+  const float bin = hz / kStep;
+  return bin < 29 ? bin - 1 : kEven + (kSpectrumBands - kEven) * std::log(bin / 29) / std::log(640 / 29.f);
+}
+
 const AudioFrame& AudioAnalyzer::processBands(const float* bands, float dt) {
-  std::array<float, kSpectrumBands> raw;
+  // Take out the slope of their bands, move them to the frequencies of ours, and put in the slope of ours. Without this
+  // the treble counts as the loudest part of every song, and auto level then shrinks the bass and the beats.
+  std::array<float, kSpectrumBands> flat, raw;
+  for (int b = 0; b < kSpectrumBands; b++) flat[b] = std::isfinite(bands[b]) ? std::max(0.f, bands[b]) / kWallpaperPink[b] : 0;
+  auto at = [&](float x) {  // x counts from the middle of their lowest band
+    x = std::clamp(x, 0.f, kSpectrumBands - 1.f);
+    const int i = std::min((int)x, kSpectrumBands - 2);
+    return std::lerp(flat[i], flat[i + 1], x - i);
+  };
   float power = 0;
   for (int b = 0; b < kSpectrumBands; b++) {
-    raw[b] = std::isfinite(bands[b]) ? std::max(0.f, bands[b]) : 0;
-    power += raw[b] * raw[b];
+    const float x0 = wallpaperBand(bandFrequency((float)b)) - 0.5f, x1 = wallpaperBand(bandFrequency(b + 1.f)) - 0.5f;
+    float m = std::max(at(x0), at((x0 + x1) / 2));
+    for (int i = (int)std::ceil(std::max(x0, 0.f)); i < x1 && i < kSpectrumBands; i++) m = std::max(m, flat[i]);
+    const float ours = b < 8 ? 1.1f - 0.05f * b : 0.68f + 0.84f * std::pow((b - 8) / 55.f, 1.3f);  // process() on pink noise
+    raw[b] = m * ours;
+    power += raw[b] * raw[b] / std::max(bandFrequency((float)b), 60.f) * 60;
   }
-  levels(raw, dt);
+  levels(raw, dt, 0.001f);
   out_.level = std::clamp(std::sqrt(power) * 0.3f * (autoLevel ? out_.autoGain : gain * 2), 0.f, 1.f);
   // There are no samples to show, so draw a wave with the same mix of low and high.
   constexpr int kSamples = kFftSize / 2, kVoices = 16;
@@ -112,17 +143,14 @@ const AudioFrame& AudioAnalyzer::processBands(const float* bands, float dt) {
   return out_;
 }
 
-void AudioAnalyzer::levels(std::array<float, kSpectrumBands>& raw, float dt) {
+void AudioAnalyzer::levels(const std::array<float, kSpectrumBands>& raw, float dt, float quietest) {
   float loudest = 0;
-  for (int b = 0; b < kSpectrumBands; b++) {
-    raw[b] *= std::sqrt(std::max(bandFrequency((float)b), 60.f) / 60.f);
-    loudest = std::max(loudest, raw[b]);
-  }
+  for (float v : raw) loudest = std::max(loudest, v);
   // Auto level: streaming apps and volume sliders vary wildly, so scale by a
   // peak that rises fast and forgets over several seconds. The floor stops it
   // from turning near-silence into full-scale movement.
   peak_ = std::max(loudest, peak_ * std::exp(-dt / 6.f));
-  float g = gain * (autoLevel ? 1.f / std::max(peak_, 0.004f) : 2.f);
+  float g = gain * (autoLevel ? 1.f / std::max(peak_, quietest) : 2.f);
   out_.autoGain = g;
   for (int b = 0; b < kSpectrumBands; b++)
     out_.spectrum[b] = std::pow(std::clamp(raw[b] * g, 0.f, 1.f), 0.7f);
