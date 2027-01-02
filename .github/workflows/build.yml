@@ -74,7 +74,7 @@ jobs:
           $ErrorActionPreference = 'Continue'
           $nsis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
           if (!(Test-Path $nsis)) { choco install nsis -y --no-progress | Out-Null }
-          & $nsis /V2 /DVERSION=0.7.0 "/DEXE=$PWD\build\PulsePath.exe" "/DOUT=$PWD\PulsePath-setup.exe" installer\pulsepath.nsi
+          & $nsis /V2 /DVERSION=0.8.0 "/DEXE=$PWD\build\PulsePath.exe" "/DOUT=$PWD\PulsePath-setup.exe" installer\pulsepath.nsi
           if ($LASTEXITCODE) { exit 1 }
           $dir = "$env:LOCALAPPDATA\Programs\PulsePath"
           Start-Process .\PulsePath-setup.exe '/S' -Wait

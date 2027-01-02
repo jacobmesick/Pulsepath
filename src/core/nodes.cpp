@@ -724,9 +724,9 @@ Graph starterScene() {
   wire(spin, 0, ring, "Spin");
 
   // A core that kicks on the beat.
-  Node* core = g.add("star", {c0, 720});
+  Node* core = g.add("polygon", {c0, 720});
   core->name = "Core";
-  set(core, "Radius", 62), set(core, "Inner", 0.55f), set(core, "Points", 6);
+  set(core, "Radius", 72), set(core, "Sides", 3);
   Node* coreStyle = g.add("style", {c1, 720});
   setC(coreStyle, "Fill", {0.07f, 0.07f, 0.09f, 1});
   wire(core, 0, coreStyle, "Shape");

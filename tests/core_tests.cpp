@@ -188,6 +188,13 @@ static void everyNodeSurvives() {
     }
   }
 }
+static void openingScene() {
+  // The opening picture must never show a six-pointed star, which carries a meaning of its own.
+  Graph g = starterScene();
+  for (auto& n : g.nodes) CHECK(n->def->type != "star" || int(n->in[n->inputIndex("Points")].n) != 6);
+  const NodeDef* star = findNodeDef("star");
+  CHECK(star && star->in.back().def != 6);
+}
 static void saveAndLoad() {
   Graph g = starterScene(), h;
   std::string err;
@@ -567,7 +574,7 @@ static void svg() {
 }
 
 int main() {
-  geometry(), direction(), trimming(), warping(), booleans(), audio(), beatDetection(), graphRules(), everyNodeSurvives(), saveAndLoad(), midiLearn(), decimals(), replay(), grouping(), arranging(), bigScenes(), wallpaper(), palettes(), triggers(), svg();
+  geometry(), direction(), trimming(), warping(), booleans(), audio(), beatDetection(), graphRules(), everyNodeSurvives(), openingScene(), saveAndLoad(), midiLearn(), decimals(), replay(), grouping(), arranging(), bigScenes(), wallpaper(), palettes(), triggers(), svg();
   printf("%d node types. %d checks, %d failed\n", (int)nodeLibrary().size(), checks, failures);
   return failures != 0;
 }

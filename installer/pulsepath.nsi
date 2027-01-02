@@ -1,6 +1,6 @@
 ; Makes the Windows installer. It installs for the current user only, so it needs no
 ; administrator password.
-;   makensis -DVERSION=0.7.0 -DEXE=path/to/PulsePath.exe -DOUT=PulsePath-0.7.0-setup.exe installer/pulsepath.nsi
+;   makensis -DVERSION=0.8.0 -DEXE=path/to/PulsePath.exe -DOUT=PulsePath-0.8.0-setup.exe installer/pulsepath.nsi
 Unicode true
 SetCompressor /SOLID lzma
 !include MUI2.nsh
