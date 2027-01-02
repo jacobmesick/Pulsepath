@@ -681,6 +681,47 @@ static void importingPdf() {
   // Combining survives numbers far off the canvas.
   straightBoolean(makeRect({0, 0}, 1e20f, 5, 0), makeRect({3, 3}, 1e7f, 1e30f, 0), BoolOp::Union);
 }
+// A CorelDRAW file is made of named blocks inside each other.
+static std::string le(long long v, int n) {
+  std::string s;
+  for (int i = 0; i < n; i++) s += char(v >> 8 * i & 255);
+  return s;
+}
+static std::string block(const std::string& name, const std::string& data) { return name + le((long long)data.size(), 4) + data; }
+static std::string listOf(const std::string& kind, const std::string& data) { return block("LIST", kind + data); }
+static std::string corelRect(double x, double y, double w, double h, int fill, int holds = 0) {  // in inches, from its bottom left
+  auto inches = [](double v) { return le((long long)(v * 254000), 4); };
+  const int args = holds ? 3 : 2, data = 20 + args * 8;
+  std::string loda = le(data + 16 + (holds ? 4 : 0), 4) + le(args, 4) + le(20, 4) + le(20 + args * 4, 4) + le(1, 4);
+  for (int i = 0; i < args; i++) loda += le(data + (i ? 12 + (i - 1) * 4 : 0), 4);
+  if (holds) loda += le(0x1f45, 4);
+  loda += le(0x14, 4) + le(0x1e, 4) + inches(w) + inches(h) + inches(0) + le(fill, 4);
+  if (holds) loda += le(holds, 4);
+  std::string trfd = le(72, 4) + le(1, 4) + le(12, 4) + le(16, 4) + le(8, 2) + le(0, 6);
+  for (double v : {1., 0., x * 254000, 0., 1., y * 254000}) trfd.append((const char*)&v, 8);
+  return listOf("obj ", block("loda", loda) + block("trfd", trfd));
+}
+static void importingCdr() {
+  auto color = [](int id, int r, int g, int b) { return block("fill", le(id, 4) + le(1, 2) + le(0, 2) + le(5, 2) + le(0, 6) + le(b | g << 8 | r << 16, 4)); };
+  const std::string inside = listOf("clpt", listOf("grp ", block("spnd", le(7, 4)) + corelRect(0, 0, 4, 4, 2)));
+  const std::string body = color(1, 255, 0, 0) + color(2, 0, 0, 255) + inside + listOf("page", block("flgs", le(0, 4)) + corelRect(1, 1, 2, 1, 1, 7) + corelRect(-3, 0, 1, 1, 2) + corelRect(50, 0, 1, 1, 1));
+  const std::string file = block("RIFF", "CDR6" + body);
+  auto r = importFile("a.cdr", file);
+  // The one behind, the red one, and the part of the blue one that shows inside it. What lies beside the page is left out.
+  CHECK(r.error.empty() && r.art.items.size() == 3 && r.art.left.find("beside the page") != r.art.left.npos);
+  if (r.art.items.size() == 3) {
+    const Item &back = r.art.items[0].item, &red = r.art.items[1].item, &blue = r.art.items[2].item;
+    CHECK(back.fill.a.b == 1 && red.fill.a.r == 1 && blue.fill.a.b == 1 && blue.fill.a.r == 0);
+    const float k = r.toPage.scale() / 72;
+    NEAR(bounds(red.path).size().x * k, 2, 0.01);
+    NEAR(bounds(red.path).size().y * k, 1, 0.01);
+    NEAR(bounds(blue.path).size().x * k, 2, 0.01);
+    NEAR((bounds(red.path).min.x - bounds(back.path).min.x) * k, 4, 0.01);
+    NEAR((bounds(back.path).max.y - bounds(red.path).max.y) * k, 1, 0.01);
+  }
+  for (size_t i = 0; i < file.size(); i += 3) importFile("a.cdr", file.substr(0, i));
+  CHECK(!importFile("a.cdr", "RIFF....WAVE").error.empty() && !importFile("a.cdr", "PK\3\4 something else").error.empty());
+}
 static ImportResult readPs(const std::string& program) { return importFile("a.eps", "%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 200 100\n" + program); }
 static void importingPs() {
   auto near = [](Color c, float r, float g, float b) { return std::fabs(c.r - r) < 0.02f && std::fabs(c.g - g) < 0.02f && std::fabs(c.b - b) < 0.02f; };
@@ -864,7 +905,7 @@ static void pointNodes() {
 }
 
 int main() {
-  geometry(), direction(), trimming(), warping(), booleans(), audio(), beatDetection(), graphRules(), everyNodeSurvives(), openingScene(), saveAndLoad(), midiLearn(), decimals(), replay(), grouping(), arranging(), bigScenes(), wallpaper(), palettes(), triggers(), svg(), pathData(), importing(), importingPdf(), importingPs(), copyAndCombine(), pointNodes();
+  geometry(), direction(), trimming(), warping(), booleans(), audio(), beatDetection(), graphRules(), everyNodeSurvives(), openingScene(), saveAndLoad(), midiLearn(), decimals(), replay(), grouping(), arranging(), bigScenes(), wallpaper(), palettes(), triggers(), svg(), pathData(), importing(), importingPdf(), importingPs(), importingCdr(), copyAndCombine(), pointNodes();
   printf("%d node types. %d checks, %d failed\n", (int)nodeLibrary().size(), checks, failures);
   return failures != 0;
 }

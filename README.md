@@ -29,7 +29,9 @@ It needs 64-bit Windows 10 or newer and a graphics card with OpenGL 4.2. AMD, In
 - **Live output**: PulsePath appears as a Spout source in Resolume, HeavyM and OBS (OBS needs its [Spout2 plugin](https://github.com/Off-World-Live/obs-spout2-plugin)). It sends the canvas at full size, without the interface. The Output menu turns it off or leaves the background out.
 - **Replay**: the last minute of canvas and sound is always in memory. F5, F6, F7 and F8 save the last 15, 30, 45 or 60 seconds as an MP4 in Videos\PulsePath. The Replay menu does the same, and can wait for a MIDI pad. It uses the graphics card's own encoder (NVENC on NVIDIA).
 - **Points as nodes**: with the Edit points tool (A), select one or more points and right-click to add them as nodes, one each or one that moves them together. X, Y and the handles can then be typed, wired to the music or learned by a MIDI knob. Deleting a point takes its wires and controls with it.
-- **Import**: File > Import drawing (Ctrl+I), or drop an SVG on the canvas or on a node. The drawing is kept inside the scene, and the program says what it could not bring in (text, pictures and filters, for example).
+- **Import**: File > Import drawing (Ctrl+I), or drop a file on the canvas or on a node. It reads .svg, .ai, .pdf, .eps, .ps and .cdr (CorelDRAW). The drawing is kept inside the scene, and the program says what it could not bring in. Text and pictures are always left out, so turn text into curves before saving the file. Mesh gradients, soft masks and effects such as lenses and blurs are left out too, and only the first page is used.
+- **Copy, paste and combine**: Ctrl+C, Ctrl+X and Ctrl+V work on the canvas and in the node graph. Select two or more objects and right-click to unite, subtract, intersect or exclude them. That adds a Combine node, so the originals stay editable.
+- **Point nodes**: with the edit points tool, select one or more points and right-click to give each its own node, with its place and its handles as numbers that can be wired or moved by MIDI.
 - **Export**: File > Export SVG or PNG saves the current moment.
 - **Wallpaper Engine**: File > Add to Wallpaper Engine makes a live wallpaper that moves to your music, and puts it straight in its Installed list. What is on the Properties panel becomes the wallpaper's settings, and so do the background color and every MIDI Knob and MIDI Note node, because a controller can't reach a wallpaper. They start where they stood when you exported. Without Wallpaper Engine on the same computer, Export wallpaper folder writes the files; drag `index.html` onto Create Wallpaper in its editor.
 
@@ -42,6 +44,8 @@ It needs 64-bit Windows 10 or newer and a graphics card with OpenGL 4.2. AMD, In
 | Properties panel and MIDI Learn | Working, not yet tried with a physical controller |
 | Color palette, including .gpl files from Inkscape and GIMP | Working |
 | SVG import | Working. Compared with a browser on about 1,100 real files |
+| AI, PDF and EPS import | Working. Compared with Ghostscript and Poppler on about 150 real files |
+| CDR import | Working. Compared with CorelDRAW's own previews on about 65 real files, from version 2 to the recent ones |
 | SVG and PNG export | Working. Combine keeps true curves; Offset turns them into fine straight segments |
 | Spout output | Working. Checked on Windows with a software graphics driver, not yet with Resolume, OBS or HeavyM |
 | NDI output | Not planned unless another computer has to receive the picture |
@@ -72,6 +76,7 @@ The installer is made with [NSIS](https://nsis.sourceforge.io), on Windows or Li
 - `src/core`: shapes, node library (`nodes.cpp`), graph, audio analysis, SVG. No window or graphics card needed, so this is what the tests cover.
 - `src/app`: the interface. `renderer.cpp` is the only file that draws with Skia.
 - `src/io`: desktop audio, MIDI input, Spout output and the replay buffer.
+- `src/import` and `third_party/libcdr`: reading drawings from other programs.
 - `src/wallpaper`: plays a scene inside Wallpaper Engine, using the same nodes built for the browser. After changing `src/core`, run `tools/wallpaper_engine_js.py build` (needs [Emscripten](https://emscripten.org)); a test fails until you do.
 
 To add a node, add one entry to `src/core/nodes.cpp`. It appears in the menu, the graph, the panel, MIDI Learn and saved files with no other changes.

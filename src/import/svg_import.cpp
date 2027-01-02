@@ -915,7 +915,7 @@ ImportResult importSvg(const string& bytes) {
   return Reader(x).run();
 }
 
-const char* const kImportExtensions[] = {"svg", "ai", "eps", "pdf", "ps", nullptr};
+const char* const kImportExtensions[] = {"svg", "ai", "eps", "pdf", "cdr", "ps", nullptr};
 ImportResult importFile(const string& name, const string& bytes) {
   ImportResult r;
   if (bytes.empty()) return r.error = "That file is empty or can't be read.", r;
@@ -931,6 +931,8 @@ ImportResult importFile(const string& name, const string& bytes) {
     return importFile(name, plain);
   }
   const string head = bytes.substr(0, 2000);
+  const bool riff = head.compare(0, 4, "RIFF") == 0, zip = head.compare(0, 4, "PK\3\4") == 0;
+  if (riff || zip || head.compare(0, 2, "WL") == 0) return r = importCdr(bytes), r.art.name = name, r;
   const size_t pdf = head.find("%PDF-"), ps = head.find("%!");
   r = pdf < 1024 ? importPdf(bytes) : head.compare(0, 4, "\xC5\xD0\xD3\xC6") == 0 || ps < (head.find('<') == string::npos ? 2000 : 30) ? importPs(bytes) : importSvg(bytes);
   r.art.name = name;
