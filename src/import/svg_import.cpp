@@ -911,7 +911,7 @@ ImportResult importSvg(const string& bytes) {
   ImportResult r;
   Xml x;
   if (!x.parse(toUtf8(bytes))) return r.error = x.error, r;
-  if (x.all.empty() || x.all[0].tag != "svg") return r.error = "This is not an SVG drawing.", r;
+  if (x.all.empty() || x.all[0].tag != "svg") return r.error = "PulsePath cannot read a drawing in this file.", r;
   return Reader(x).run();
 }
 
